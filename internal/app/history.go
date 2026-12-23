@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,10 +21,6 @@ func (a *App) historyStore() config.HistoryStore {
 // recordHistory saves only the verified local output and the choices needed to
 // repeat it. History is optional, so a failed save only leaves a quiet hint.
 func (a *App) recordHistory() {
-	if a.completedPath == "" {
-		return
-	}
-
 	entry := config.HistoryEntry{
 		Path:        a.completedPath,
 		CompletedAt: time.Now().UTC(),
@@ -38,7 +35,19 @@ func (a *App) recordHistory() {
 	case domain.MediaModeAudio:
 		entry.AudioFormat = a.audioFormat
 	}
-	if err := a.historyStore().Add(entry); err != nil {
+
+	// A playlist is remembered by its folder. A hundred songs would push out
+	// everything else.
+	var err error
+	if a.completedPath != "" {
+		err = a.historyStore().Add(entry)
+	}
+	folders, files := a.playlist.folders()
+	for _, folder := range folders {
+		entry.Path, entry.Items, entry.Size = folder, len(files[folder]), sizeOf(files[folder])
+		err = errors.Join(err, a.historyStore().Add(entry))
+	}
+	if err != nil {
 		a.carryHint("Download history could not be saved.")
 	}
 }
@@ -63,7 +72,7 @@ func (a *App) askHistory() (stage, error) {
 		if entry.Path == "" {
 			name = "Unknown file"
 		}
-		available[index] = historyFileAvailable(entry.Path)
+		available[index] = historyAvailable(entry)
 		choices = append(choices, Choice{
 			Label:  name,
 			Detail: historyEntryDetail(entry, available[index]) + " · " + collapseHome(filepath.Dir(entry.Path), a.options.Home),
@@ -134,16 +143,25 @@ const (
 	historyActionBack
 )
 
-func historyFileAvailable(path string) bool {
-	if path == "" {
+func historyAvailable(entry config.HistoryEntry) bool {
+	if entry.Path == "" {
 		return false
 	}
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	info, err := os.Lstat(entry.Path)
+	if err != nil {
+		return false
+	}
+	if entry.Items > 0 {
+		return info.IsDir()
+	}
+	return info.Mode().IsRegular() && info.Size() > 0
 }
 
 func historyEntryDetail(entry config.HistoryEntry, available bool) string {
 	parts := []string{ui.FormatSize(entry.Size, false)}
+	if entry.Items > 0 {
+		parts = []string{counted(entry.Items, "file"), parts[0]}
+	}
 	if entry.CompletedAt.IsZero() {
 		parts = append(parts, "time unknown")
 	} else {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,6 +114,7 @@ type App struct {
 	logs          []string
 	failure       Failure
 	completedPath string
+	playlist      playlistRun
 	initialURL    string
 	capture       browser.Capture
 	captureConfig string
@@ -433,6 +435,8 @@ func (a *App) request() ytdlp.DownloadRequest {
 		Mode:          a.mode,
 		OutputDir:     a.outputDir,
 		Section:       a.options.Section,
+		Playlist:      a.info.Playlist,
+		ListItem:      a.info.ListItem,
 	}
 	if a.capture != nil {
 		request.CookieBrowser = ""
@@ -496,17 +500,23 @@ func (a *App) resetForNextDownload() {
 	a.logs = nil
 	a.failure = Failure{}
 	a.completedPath = ""
+	a.playlist = playlistRun{}
 	a.queueRunning = false
 	a.clearManualSelection()
 }
 
-// appendLog keeps only the diagnostic tail an error can show.
+// appendLog keeps only as much diagnostic output as an error can show: the end
+// of it, and the errors from before. One item of a playlist can fail long before
+// the last one is through.
 func (a *App) appendLog(line string) {
 	a.logs = append(a.logs, line)
 	if len(a.logs) > maxDetailLines {
-		a.logs = a.logs[len(a.logs)-maxDetailLines:]
+		oldest := max(0, slices.IndexFunc(a.logs, func(line string) bool { return !reportsError(line) }))
+		a.logs = slices.Delete(a.logs, oldest, oldest+1)
 	}
 }
+
+func reportsError(line string) bool { return strings.HasPrefix(line, "ERROR:") }
 
 // collapseHome shortens a path under the home directory back to ~ form.
 func collapseHome(path string, home string) string {

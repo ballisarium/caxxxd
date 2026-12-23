@@ -18,9 +18,12 @@ const maxHistoryEntries = 100
 
 // HistoryEntry records the local result of a completed download.
 type HistoryEntry struct {
-	Path           string                `json:"path"`
-	Name           string                `json:"name"`
-	Size           int64                 `json:"size"`
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	// Items is how many files a playlist left in the folder at Path. It is zero
+	// for a single file.
+	Items          int                   `json:"items,omitempty"`
 	CompletedAt    time.Time             `json:"completed_at"`
 	Mode           domain.MediaMode      `json:"mode"`
 	VideoContainer domain.VideoContainer `json:"video_container,omitempty"`
@@ -59,7 +62,8 @@ func (s HistoryStore) Load() ([]HistoryEntry, error) {
 }
 
 // Add records a completed local file after verifying it exists as a nonempty
-// regular file. The file's basename and size are read from the filesystem.
+// regular file. The file's basename and size are read from the filesystem. An
+// entry with Items is a folder, and its Size is what the caller verified in it.
 func (s HistoryStore) Add(entry HistoryEntry) error {
 	entries, err := s.Load()
 	if err != nil {
@@ -70,15 +74,21 @@ func (s HistoryStore) Add(entry HistoryEntry) error {
 	if err != nil {
 		return fmt.Errorf("inspect completed file: %w", err)
 	}
-	if !info.Mode().IsRegular() {
+	size := info.Size()
+	switch {
+	case entry.Items > 0 && !info.IsDir():
+		return fmt.Errorf("inspect completed playlist: path is not a folder")
+	case entry.Items > 0:
+		size = entry.Size
+	case !info.Mode().IsRegular():
 		return fmt.Errorf("inspect completed file: path is not a regular file")
 	}
-	if info.Size() <= 0 {
+	if size <= 0 {
 		return fmt.Errorf("inspect completed file: file is empty")
 	}
 
 	entry.Name = filepath.Base(entry.Path)
-	entry.Size = info.Size()
+	entry.Size = size
 	if entry.CompletedAt.IsZero() {
 		entry.CompletedAt = time.Now().UTC()
 	}

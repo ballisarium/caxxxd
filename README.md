@@ -54,6 +54,27 @@ caxxxd "https://www.youtube.com/watch?v=..."
 caxxxd --help
 ```
 
+### playlists
+
+paste the link of a playlist, an album, or an artist's page, such as a
+SoundCloud set, to download all of it with one choice of quality or audio
+format. the files go into a folder named after the playlist and its ID, inside
+your download folder. a playlist found inside another one gets a folder of its
+own.
+
+an item that cannot be downloaded does not stop the others. caxxxd says how many
+were saved, shows the errors yt-dlp reported under **Show details**, and lets you
+try again or keep what is there. a download you cancel continues where it stopped
+when you start it again. the history remembers a playlist by its folder.
+
+a clip, a stream picked by hand, or a transcript belongs to one item, so paste
+the link of that item instead. a video link that also names a playlist downloads
+that video alone.
+
+some sites keep full tracks for subscribers and give everyone else a short
+preview. caxxxd says so and marks those files `preview` in their names. if you
+are a subscriber, choose your signed-in browser with `caxxxd --cookies`.
+
 ### capture media from a web page · beta
 
 requires Google Chrome, Chromium, or Microsoft Edge in `/Applications`,
@@ -219,8 +240,8 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
 - completion requires a nonempty output file, not just a successful tool exit.
 - missing HLS/DASH fragments fail the download instead of silently leaving gaps.
 
-one item per link, with sequential queues and no playlists or DRM bypass. an
-interactive terminal is required. download only media you are authorised to save.
+downloads run one at a time, without DRM bypass. an interactive terminal is
+required. download only media you are authorised to save.
 
 ## build and check
 

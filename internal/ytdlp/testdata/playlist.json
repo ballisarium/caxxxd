@@ -1,0 +1,16 @@
+{
+  "_type": "playlist",
+  "id": "2001",
+  "title": "Example EP",
+  "uploader": "Example Artist",
+  "extractor": "soundcloud:set",
+  "extractor_key": "SoundcloudSet",
+  "duration": 615.2,
+  "webpage_url": "https://soundcloud.example/artist/sets/example-ep",
+  "entries": [
+    {"_type": "url_transparent", "ie_key": "Soundcloud", "id": "1", "url": "https://soundcloud.example/artist/one"},
+    {"_type": "url_transparent", "ie_key": "Soundcloud", "id": "2", "url": "https://soundcloud.example/artist/two"},
+    null,
+    {"_type": "url_transparent", "ie_key": "Soundcloud", "id": "3", "url": "https://soundcloud.example/artist/three"}
+  ]
+}

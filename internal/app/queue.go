@@ -326,6 +326,7 @@ func (a *App) startNextQueued() (stage, error) {
 		a.capture = item.capture
 	}
 	a.completedPath = ""
+	a.playlist = playlistRun{}
 	a.failure = Failure{}
 	a.logs = nil
 	a.queueRunning = true
@@ -370,6 +371,9 @@ func queueTitle(info ytdlp.MediaInfo) string {
 
 func queueDescription(item queuedDownload) string {
 	parts := []string{queueModeLabel(item.mode)}
+	if item.info.Playlist {
+		parts = append(parts, itemsLabel(item.info))
+	}
 	switch item.mode {
 	case domain.MediaModeVideo:
 		if item.manual.chosen() {

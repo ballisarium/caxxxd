@@ -1,0 +1,20 @@
+{
+  "_type": "playlist",
+  "id": "2001",
+  "title": "Example EP",
+  "extractor_key": "SoundcloudSet",
+  "entries": [
+    {
+      "id": "1",
+      "title": "One",
+      "uploader": "Example Artist",
+      "extractor_key": "Soundcloud",
+      "duration": 205.2,
+      "webpage_url": "https://soundcloud.example/artist/one",
+      "formats": [
+        {"format_id": "http_mp3_0_0", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "abr": 128},
+        {"format_id": "hls_aac_160k", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 160}
+      ]
+    }
+  ]
+}

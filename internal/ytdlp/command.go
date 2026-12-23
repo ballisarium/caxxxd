@@ -17,6 +17,7 @@ const (
 	progressMarker    = "__CAXXXD_PROGRESS__"
 	postProcessMarker = "__CAXXXD_POSTPROCESS__"
 	fileMarker        = "__CAXXXD_FILE__"
+	itemMarker        = "__CAXXXD_ITEM__"
 )
 
 // DownloadRequest is a fully resolved download: what to fetch, how, and where.
@@ -36,6 +37,12 @@ type DownloadRequest struct {
 	SubtitleLanguage  string
 	SubtitleAutomatic bool
 	Section           *domain.TimeRange
+	// Playlist downloads every item the link stands for. What is chosen for them
+	// has to make sense for any item, which leaves out a time range, a stream
+	// picked by hand, and a subtitle track.
+	Playlist bool
+	// ListItem downloads one item when the link stands for a list.
+	ListItem ListItem
 }
 
 // BuildCommand turns a request into the exact argument slice for yt-dlp. The
@@ -55,6 +62,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 			return nil, fmt.Errorf("invalid section: %w", err)
 		}
 	}
+	if request.Playlist && (request.Section != nil || manualVideo(request) || request.Mode == domain.MediaModeSubtitles) {
+		return nil, errors.New("a time range, a stream, or a subtitle track belongs to one item, not to a playlist")
+	}
 	sectionDownload := request.Section != nil && request.Mode != domain.MediaModeSubtitles
 
 	args, err := CookieArgs(request.CookieBrowser)
@@ -66,6 +76,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	}
 	args = append(args,
 		"--no-playlist",
+		// yt-dlp would join the parts of one video by itself, remove them, and
+		// not say what it made.
+		"--concat-playlist", "never",
 		"--abort-on-unavailable-fragments",
 		"--continue", "--part",
 		"--retries", "5", "--fragment-retries", "5",
@@ -86,6 +99,19 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	)
 	if sectionDownload {
 		args = append(args, "--download-sections", request.Section.Selector())
+	}
+	switch {
+	case request.Playlist:
+		args = append(args,
+			"--parse-metadata", "%(playlist_title|)s:^"+shortName(listField, mostTitle),
+			"--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortName(listField, leastTitle),
+			"--print", "before_dl:"+itemMarker+"%(.{playlist_autonumber,n_entries,format_id,title})j",
+		)
+	case request.ListItem.ID != "":
+		id := strings.NewReplacer("&", `\&`, "'", `\'`).Replace(request.ListItem.ID)
+		args = append(args, "--match-filters", "id = '"+id+"'")
+	case request.ListItem.Position > 0:
+		args = append(args, "--playlist-items", strconv.Itoa(request.ListItem.Position))
 	}
 
 	switch request.Mode {
@@ -114,8 +140,13 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	return append(args, request.URL), nil
 }
 
-// titleField is what yt-dlp is told to call the title in a file name.
-const titleField = "caxxxd_title"
+// What yt-dlp is told to call the parts of a file name that are made from what a
+// site says.
+const (
+	titleField   = "caxxxd_title"
+	listField    = "caxxxd_list"
+	previewField = "caxxxd_preview"
+)
 
 // Some sites use a whole description as the title, and macOS allows a name 255
 // UTF-16 units, which yt-dlp needs a part of for its temporary files. These are
@@ -182,6 +213,13 @@ func outputTemplate(request DownloadRequest) string {
 	if request.Section != nil {
 		name += fmt.Sprintf(" [%d-%d]", request.Section.Start, request.Section.End)
 	}
+	if request.Playlist {
+		// The items are not numbered: a list that has changed since would give
+		// them other names, and download them again. What is in the brackets sets
+		// lists with one title apart, and the brackets keep a list called ".."
+		// from leading out of the destination.
+		name = "%(" + listField + "|Playlist)s [%(playlist_id|list)s]/" + name
+	}
 	return name + ".%(ext)s"
 }
 
@@ -210,7 +248,8 @@ func audioChoice(request DownloadRequest) string {
 	if request.AudioFormatID != "" {
 		return streamLabel(request) + " " + choice
 	}
-	return choice
+	// The full track must not be taken for downloaded because a preview is there.
+	return choice + "%(" + previewField + "& preview|)s"
 }
 
 func buildSubtitleArgs(request DownloadRequest) ([]string, error) {
@@ -316,7 +355,10 @@ func buildAudioArgs(request DownloadRequest) ([]string, error) {
 		name = "best"
 	}
 
-	args := []string{"-f", selector, "-x", "--audio-format", name}
+	args := []string{
+		"--parse-metadata", "video:%(format_id)s:(?P<" + previewField + `>_preview)(?:-[0-9]+)?$`,
+		"-f", selector, "-x", "--audio-format", name,
+	}
 	switch format {
 	case domain.AudioFormatMP3:
 		args = append(args, "--audio-quality", "0")

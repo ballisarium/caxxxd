@@ -1,5 +1,7 @@
 package ytdlp
 
+import "regexp"
+
 // FormatKind says whether a stream carries picture, sound, or both.
 type FormatKind string
 
@@ -25,7 +27,13 @@ type Format struct {
 	AudioSampleRate int
 	FileSize        int64
 	ApproxFileSize  int64
+	// Preview is a short excerpt the site gives instead of the whole item.
+	Preview bool
 }
+
+// previewID matches how yt-dlp names the formats of a SoundCloud preview. It
+// adds a number when two formats would have the same name.
+var previewID = regexp.MustCompile(`_preview(-[0-9]+)?$`)
 
 // EffectiveSize returns the best known size in bytes and whether it is only an
 // estimate. A zero size means yt-dlp did not report one.
@@ -84,6 +92,7 @@ func NormalizeFormats(raw []RawFormat) []Format {
 			AudioSampleRate: item.AudioSampleRate,
 			FileSize:        item.FileSize,
 			ApproxFileSize:  item.ApproxFileSize,
+			Preview:         previewID.MatchString(item.ID),
 		})
 	}
 

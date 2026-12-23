@@ -170,6 +170,14 @@ func TestStreamRowDescribesEveryKindOfStream(t *testing.T) {
 			want: []string{"251", "audio", "audio only", "—", "opus", "~2.1 MiB"},
 		},
 		{
+			name: "a preview of a track",
+			format: ytdlp.Format{
+				ID: "http_mp3_1_0_preview", Kind: ytdlp.FormatKindAudio, Extension: "mp3",
+				AudioCodec: "mp3", AudioBitrate: 128, Preview: true,
+			},
+			want: []string{"audio", "preview", "mp3"},
+		},
+		{
 			name: "a combined stream",
 			format: ytdlp.Format{
 				ID: "18", Kind: ytdlp.FormatKindMuxed, Extension: "mp4",

@@ -1,6 +1,7 @@
 package ytdlp
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ const (
 	EventProgress EventKind = iota
 	EventPostProcess
 	EventCompletedFile
+	EventItem
 )
 
 const progressFieldCount = 6
@@ -59,6 +61,33 @@ type Event struct {
 	Progress Progress
 	Stage    string
 	FilePath string
+	Item     Item
+}
+
+// Item is the entry of a playlist that is about to be downloaded. Index counts
+// from one. Total is zero when yt-dlp does not know it.
+type Item struct {
+	Index   int
+	Total   int
+	Title   string
+	Preview bool
+}
+
+// parseItem reads the JSON behind itemMarker. The title is quoted in it, so one
+// with a line break cannot pass for another marker.
+func parseItem(payload string) (Item, error) {
+	var raw struct {
+		Index    int    `json:"playlist_autonumber"`
+		Total    int    `json:"n_entries"`
+		FormatID string `json:"format_id"`
+		Title    string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
+		return Item{}, err
+	}
+	return Item{
+		Index: raw.Index, Total: raw.Total, Title: sanitize(raw.Title), Preview: previewID.MatchString(raw.FormatID),
+	}, nil
 }
 
 // ParseOutputLine recognizes only caxxxd's own markers. Anything else, including
@@ -87,6 +116,12 @@ func ParseOutputLine(line string) (Event, bool) {
 		return Event{Kind: EventPostProcess, Stage: strings.TrimPrefix(line, postProcessMarker)}, true
 	case strings.HasPrefix(line, fileMarker):
 		return Event{Kind: EventCompletedFile, FilePath: sanitize(strings.TrimPrefix(line, fileMarker))}, true
+	case strings.HasPrefix(line, itemMarker):
+		item, err := parseItem(strings.TrimPrefix(line, itemMarker))
+		if err != nil {
+			return Event{}, false
+		}
+		return Event{Kind: EventItem, Item: item}, true
 	default:
 		return Event{}, false
 	}

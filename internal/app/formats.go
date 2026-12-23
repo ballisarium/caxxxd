@@ -113,6 +113,10 @@ func streamChoices(formats []ytdlp.Format, table streamTable) []Choice {
 
 func resolutionLabel(format ytdlp.Format) string {
 	if format.Height <= 0 {
+		// A row has no room for the end of the ID, which is what tells them apart.
+		if format.Preview {
+			return "preview"
+		}
 		return "audio only"
 	}
 	if format.Width <= 0 {

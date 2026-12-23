@@ -25,6 +25,7 @@ const (
 	FailureCancelled       FailureCategory = "Download cancelled"
 	FailureProcessing      FailureCategory = "Clipping failed"
 	FailureSubtitles       FailureCategory = "Subtitle conversion failed"
+	FailurePartial         FailureCategory = "Some items were not saved"
 )
 
 // Failure is what an error report shows: a category, a next step, and the raw

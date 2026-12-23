@@ -91,6 +91,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 
 	a.logs = nil
 	a.completedPath = ""
+	a.playlist = playlistRun{}
 	a.failure = Failure{}
 
 	// The destination is created here rather than when it was typed: a folder
@@ -110,6 +111,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 
 	a.console.Heading(a.info.Title, "Ctrl+C stops the download · Saving to "+collapseHome(a.outputDir, a.options.Home))
 	result, runErr := a.stream(ctx, args)
+	a.playlist.verify()
 
 	switch result {
 	case outcomeCancelled:
@@ -125,9 +127,14 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		// yt-dlp writes to a .part file and is not told otherwise, so what it
 		// had downloaded is still on disk. Saying it was discarded would be a
 		// tidier sentence and a false one.
-		a.carry("Download cancelled",
+		body := []string{
 			"What had already downloaded is left in the destination as a .part file.",
-			"Starting the same download again picks up from there.")
+			"Starting the same download again picks up from there.",
+		}
+		if a.info.Playlist {
+			body[0] = "Finished: " + a.savedLabel() + ". The one it stopped at may be left as a .part file."
+		}
+		a.carry("Download cancelled", body...)
 		return stageReview, nil
 
 	case outcomeFailed:
@@ -137,6 +144,10 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		if ctx.Err() != nil {
 			// The whole program is going down, not just this download.
 			return stageReview, ctx.Err()
+		}
+		if len(a.playlist.files) > 0 {
+			a.recordHistory()
+			return a.reportPartial()
 		}
 		a.failure = classifyDownloadError(runErr, a.logs)
 		ways := []recovery{
@@ -201,8 +212,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 				)
 			}
 		}
-		file, err := os.Stat(a.completedPath)
-		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 {
+		if !fileDelivered(a.completedPath) && len(a.playlist.files) == 0 {
 			return a.reportFailure(Failure{
 				Category: FailureTool,
 				NextStep: "No completed file was verified. Check the destination and retry the download.",
@@ -210,12 +220,15 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 				recovery{"Change something", "go back to the review", stageReview})
 		}
 		a.recordHistory()
+		if a.info.Playlist && a.playlistShort() {
+			return a.reportPartial()
+		}
 		if a.queueRunning && len(a.queue) > 0 {
-			a.carryHint("Completed: " + filepath.Base(a.completedPath))
+			a.carryHint("Completed: " + a.completedLabel())
 			return a.startNextQueued()
 		}
 		a.queueRunning = false
-		return a.reportSuccess()
+		return a.reportSuccess("Download complete")
 	}
 }
 
@@ -305,6 +318,13 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	progress := a.console.Progress()
 	defer progress.Stop()
 
+	// A playlist shows how far the whole of it is.
+	show := progress.Show
+	if a.info.Playlist {
+		show = func(sample ui.Sample) { progress.Show(a.playlist.sample(sample)) }
+		show(ui.Sample{})
+	}
+
 	var (
 		sample    ytdlp.Progress
 		phase     string
@@ -331,7 +351,7 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				if sample.Status == "finished" {
 					partsDone++
 				}
-				progress.Show(progressSample(sample, phase, partsDone))
+				show(progressSample(sample, phase, partsDone))
 
 			case ytdlp.EventPostProcess:
 				// ffmpeg reports nothing while it works, so this stays on
@@ -342,9 +362,19 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				if a.mode == domain.MediaModeSubtitles {
 					detail = "Preparing subtitles"
 				}
-				progress.Show(ui.Sample{Detail: detail})
+				show(ui.Sample{Detail: detail})
+
+			case ytdlp.EventItem:
+				partsDone = 0
+				a.playlist.next(event.Parsed.Item)
+				show(ui.Sample{Detail: "starting"})
 
 			case ytdlp.EventCompletedFile:
+				if a.info.Playlist {
+					a.playlist.saved(event.Parsed.FilePath)
+					show(ui.Sample{Known: true, Fraction: 1, Detail: "saved"})
+					continue
+				}
 				a.completedPath = event.Parsed.FilePath
 			}
 		}
@@ -451,9 +481,11 @@ func (a *App) savePreferences() {
 }
 
 // reportSuccess shows where the file landed and what can be done next.
-func (a *App) reportSuccess() (stage, error) {
+func (a *App) reportSuccess(title string) (stage, error) {
 	fields := []ui.Field{}
-	if a.completedPath != "" {
+	if a.info.Playlist {
+		fields = a.playlistFields()
+	} else if a.completedPath != "" {
 		// The card shortens a folder from its front. A name is shown in full,
 		// because it ends in what was chosen.
 		fields = append(fields,
@@ -470,16 +502,21 @@ func (a *App) reportSuccess() (stage, error) {
 		// Redrawn on every pass so that revealing the file, which has something
 		// of its own to say, does not stack up under the menu.
 		a.screen(stageDownload)
-		a.console.SuccessFields("Download complete", fields)
+		a.console.SuccessFields(title, fields)
 
 		choices := []Choice{}
-		openIndex := -1
-		if a.completedPath != "" {
-			openIndex = len(choices)
-			choices = append(choices, Choice{Label: "Open file", Detail: "open with your default app"})
+		folderIndex, openIndex, revealIndex := -1, -1, -1
+		if a.info.Playlist {
+			folderIndex = len(choices)
+			choices = append(choices, Choice{Label: "Open folder", Detail: "show the files in Finder"})
+		} else {
+			if a.completedPath != "" {
+				openIndex = len(choices)
+				choices = append(choices, Choice{Label: "Open file", Detail: "open with your default app"})
+			}
+			revealIndex = len(choices)
+			choices = append(choices, Choice{Label: "Reveal in Finder", Detail: revealDetail(a.completedPath)})
 		}
-		revealIndex := len(choices)
-		choices = append(choices, Choice{Label: "Reveal in Finder", Detail: revealDetail(a.completedPath)})
 		anotherIndex := len(choices)
 		choices = append(choices, Choice{Label: "Download another", Detail: "choose a new link or web page"})
 		continueIndex := -1
@@ -498,6 +535,10 @@ func (a *App) reportSuccess() (stage, error) {
 		}
 
 		switch picked {
+		case folderIndex:
+			if err := a.options.OpenFile(a.playlistFolder()); err != nil {
+				a.carryHint("Could not open Finder. The files are still where it says above.")
+			}
 		case openIndex:
 			if err := a.options.OpenFile(a.completedPath); err != nil {
 				a.carryHint("Could not open the file. Use Reveal in Finder to choose an app.")

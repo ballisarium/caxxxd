@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,9 @@ const (
 	stageHistory
 	stageFolder
 	stageCookies
+	// stageResult is the finished download on the same screen as its progress. It
+	// is a way out of a playlist saved in part, never a step of its own.
+	stageResult
 )
 
 // stepTitles are the steps the status bar counts. Several stages share one
@@ -192,7 +196,7 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 
 	typed, err := a.prompt.Text(
 		"Paste a media URL",
-		"One item per link · Browser cookies: "+browser,
+		"One item or a playlist · Browser cookies: "+browser,
 		prefill,
 	)
 	if errors.Is(err, ErrBack) {
@@ -265,6 +269,10 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		info.Duration = a.capturedDuration()
 	}
 	if a.options.Section != nil {
+		if info.Playlist {
+			spinner.Fail("That is a playlist")
+			return stageLink, errors.New("--section is for a single item, and this link is a playlist")
+		}
 		if err := a.options.Section.ValidateDuration(info.Duration); err != nil {
 			spinner.Fail("That time range is not valid")
 			return stageLink, fmt.Errorf("invalid --section %q: %w", a.options.Section.String(), err)
@@ -274,11 +282,18 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	spinner.Done("Found " + info.Title)
 	a.info = info
 	a.clearManualSelection()
-	if !a.sectionFixed {
+	if previewOnly(info.Formats) {
+		a.carry("Only a preview is available", previewReason)
+	}
+	if a.rangeOffered() {
 		return stageRange, nil
 	}
 	return stageMode, nil
 }
+
+// rangeOffered reports whether a part of the item can be chosen here. A range
+// given with --section is chosen already, and a playlist has no single timeline.
+func (a *App) rangeOffered() bool { return !a.sectionFixed && !a.info.Playlist }
 
 // showMedia is the heading every later step refers back to.
 func (a *App) showMedia() {
@@ -287,8 +302,16 @@ func (a *App) showMedia() {
 		platform = "YouTube"
 	}
 
+	duration, extent := ui.FormatDuration(a.info.Duration), bestPicture(a.info.Formats)
+	if a.info.Playlist {
+		extent = itemsLabel(a.info)
+		if a.info.Duration <= 0 {
+			duration = ""
+		}
+	}
+
 	facts := []string{}
-	for _, fact := range []string{a.info.Uploader, platform, ui.FormatDuration(a.info.Duration), bestPicture(a.info.Formats)} {
+	for _, fact := range []string{a.info.Uploader, platform, duration, extent} {
 		if fact != "" {
 			facts = append(facts, fact)
 		}
@@ -318,10 +341,13 @@ func (a *App) askMode() (stage, error) {
 		backChoice,
 	}
 
-	soundOnly := len(a.info.Formats) > 0 && len(a.videoStreams()) == 0
 	initial := 0
-	if a.mode == domain.MediaModeAudio || soundOnly {
+	if a.mode == domain.MediaModeAudio || a.info.SoundOnly {
 		initial = 1
+	}
+	if a.info.Playlist && a.info.SoundOnly {
+		// At most one item was looked at. The others may still differ.
+		choices[0].Detail = "this playlist looks like sound alone"
 	}
 	if a.mode == domain.MediaModeSubtitles {
 		initial = 2
@@ -331,13 +357,14 @@ func (a *App) askMode() (stage, error) {
 		return stageMode, err
 	}
 
+	subtitlesOnly := len(a.info.Formats) == 0 && !a.info.Playlist
 	switch picked {
 	case 0:
-		if len(a.info.Formats) == 0 {
+		if subtitlesOnly {
 			a.carry("No media streams available", "This item only offers subtitles. Choose Subtitles instead.")
 			return stageMode, nil
 		}
-		if soundOnly {
+		if a.info.SoundOnly && !a.info.Playlist {
 			a.carry("No picture here", "This item is sound alone. Choose Audio instead.")
 			return stageMode, nil
 		}
@@ -345,7 +372,7 @@ func (a *App) askMode() (stage, error) {
 		a.clearManualSelection()
 		return stageVideoQuality, nil
 	case 1:
-		if len(a.info.Formats) == 0 {
+		if subtitlesOnly {
 			a.carry("No media streams available", "This item only offers subtitles. Choose Subtitles instead.")
 			return stageMode, nil
 		}
@@ -353,6 +380,10 @@ func (a *App) askMode() (stage, error) {
 		a.clearManualSelection()
 		return stageAudioFormat, nil
 	case 2:
+		if a.info.Playlist {
+			a.carry("Subtitles come one item at a time", "Paste the link of a single item to get its transcript.")
+			return stageMode, nil
+		}
 		if len(a.info.Subtitles) == 0 {
 			a.carry("No subtitles available", "This item has no uploaded or automatic subtitle tracks.")
 			return stageMode, nil
@@ -361,10 +392,10 @@ func (a *App) askMode() (stage, error) {
 		a.clearManualSelection()
 		return stageSubtitleTrack, nil
 	default:
-		if a.sectionFixed {
-			return a.backFromRange(), nil
+		if a.rangeOffered() {
+			return stageRange, nil
 		}
-		return stageRange, nil
+		return a.backFromRange(), nil
 	}
 }
 
@@ -545,6 +576,10 @@ func (a *App) backFromRange() stage {
 // askVideoQuality offers the presets, plus the exact stream table.
 func (a *App) askVideoQuality() (stage, error) {
 	presets := domain.VideoPresets()
+	if a.info.Playlist {
+		// A stream belongs to one item. The next one has others.
+		presets = slices.DeleteFunc(presets, func(preset domain.VideoPreset) bool { return preset.Manual })
+	}
 	choices := make([]Choice, 0, len(presets)+1)
 	for _, preset := range presets {
 		choices = append(choices, Choice{Label: preset.Label, Detail: qualityDetail(preset)})
@@ -724,6 +759,9 @@ var audioPresetDetails = map[string]string{
 // askAudioFormat picks what the sound is written as.
 func (a *App) askAudioFormat() (stage, error) {
 	presets := domain.AudioPresets()
+	if a.info.Playlist {
+		presets = slices.DeleteFunc(presets, func(preset domain.AudioPreset) bool { return preset.Manual })
+	}
 	choices := make([]Choice, 0, len(presets)+1)
 	for _, preset := range presets {
 		choices = append(choices, Choice{Label: preset.Label, Detail: audioPresetDetails[preset.ID]})
@@ -874,9 +912,12 @@ func (a *App) askReview() (stage, error) {
 		{Label: "Add to queue", Detail: "save this selection for a later download"},
 		{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home), Apart: true},
 	}
+	if a.info.Playlist {
+		choices[0].Detail = "save every item with these settings"
+	}
 	const queueIndex, folderIndex = 1, 2
 	changeRange := -1
-	if !a.sectionFixed {
+	if a.rangeOffered() {
 		changeRange = len(choices)
 		choices = append(choices, Choice{Label: "Change time range", Detail: "choose a different part of the video"})
 	}
@@ -915,6 +956,9 @@ func (a *App) askReview() (stage, error) {
 // reviewFields is the plan, in the order someone checking it would read it.
 func (a *App) reviewFields() []ui.Field {
 	fields := []ui.Field{{Label: "Title", Value: a.info.Title}}
+	if a.info.Playlist {
+		fields = append(fields, ui.Field{Label: "Playlist", Value: itemsLabel(a.info) + " · saved in a folder of its own"})
+	}
 	if a.options.Section != nil {
 		fields = append(fields, ui.Field{Label: "Time range", Value: a.options.Section.String()})
 	}
