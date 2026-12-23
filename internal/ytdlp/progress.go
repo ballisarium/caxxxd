@@ -1,6 +1,7 @@
 package ytdlp
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -98,16 +99,17 @@ func parseInt(value string) int64 {
 	return parsed
 }
 
-// parseOptionalInt also reports whether the field carried a real number.
+// parseOptionalInt also reports whether the field carried a real number. What
+// yt-dlp estimates comes with a fraction, which is dropped.
 func parseOptionalInt(value string) (int64, bool) {
-	if value == "" || value == "NA" {
+	if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return parsed, true
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(parsed) || math.Abs(parsed) >= math.MaxInt64 {
 		return 0, false
 	}
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return parsed, true
+	return int64(parsed), true
 }
 
 func parseFloat(value string) float64 {

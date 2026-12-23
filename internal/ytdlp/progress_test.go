@@ -44,6 +44,25 @@ func TestParseOutputLineReadsEstimatedTotal(t *testing.T) {
 	}
 }
 
+func TestParseOutputLineReadsTheEstimatesOfAStream(t *testing.T) {
+	// yt-dlp works these out from the fragments it has, and they are not whole.
+	event, ok := ytdlp.ParseOutputLine("__CAXXXD_PROGRESS__downloading\t1011039\tNA\t3993804.5\t2352146.763044701\t1.27")
+	if !ok {
+		t.Fatal("progress line was not recognized")
+	}
+	want := ytdlp.Progress{
+		Status:              "downloading",
+		DownloadedBytes:     1011039,
+		EstimatedTotalBytes: 3993804,
+		SpeedBytes:          2352146.763044701,
+		ETASeconds:          1,
+		ETAKnown:            true,
+	}
+	if event.Progress != want {
+		t.Fatalf("Progress = %#v, want %#v", event.Progress, want)
+	}
+}
+
 func TestParseOutputLineSeparatesUnknownETAFromZero(t *testing.T) {
 	almostDone, ok := ytdlp.ParseOutputLine("__CAXXXD_PROGRESS__downloading\t99\t100\tNA\t524288\t0")
 	if !ok {
