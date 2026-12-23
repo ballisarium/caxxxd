@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 )
@@ -183,28 +182,12 @@ func manualVideoSelector(request DownloadRequest) (string, error) {
 	return request.VideoFormatID + "+" + request.AudioFormatID, nil
 }
 
-// presetVideoSelector builds a yt-dlp format selector that prefers separate
-// best streams and falls back to a single combined stream.
-func presetVideoSelector(container domain.VideoContainer, maxHeight int) string {
-	height := ""
-	if maxHeight > 0 {
-		height = "[height<=" + strconv.Itoa(maxHeight) + "]"
-	}
-
-	switch container {
-	case domain.VideoContainerMP4:
-		return "bv*[vcodec^=avc1]" + height + "+ba[acodec^=mp4a]/b[ext=mp4]" + height
-	case domain.VideoContainerWebM:
-		return "bv*[ext=webm]" + height + "+ba[ext=webm]/b[ext=webm]" + height
-	default:
-		return "bv*" + height + "+ba/b" + height
-	}
-}
-
 func containerName(container domain.VideoContainer) (string, error) {
 	switch container {
 	case domain.VideoContainerMKV, domain.VideoContainerMP4, domain.VideoContainerWebM:
 		return string(container), nil
+	case domain.VideoContainerMP4H264:
+		return string(domain.VideoContainerMP4), nil
 	default:
 		return "", fmt.Errorf("unsupported container %q", container)
 	}

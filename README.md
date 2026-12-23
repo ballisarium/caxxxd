@@ -200,8 +200,12 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
 - `Ctrl+U` clears a text field; `Ctrl+C` exits from any prompt or menu,
   including after Escape or a partial paste. during a download, it cancels
   the operation and returns to the review screen.
-- video preserves its codecs; MKV is the default. MP4 and WebM may limit quality
-  to compatible source streams.
+- video preserves its codecs; MKV is the default. MKV, MP4, and WebM take the
+  best picture they can hold, which in 4K is usually AV1 or VP9. **MP4 · H.264**
+  stays with H.264 and AAC for QuickTime and older devices; many sites, YouTube
+  included, offer it only up to 1080p, and it is not available where a site does
+  not name its codecs. the container menu shows the resolution, codecs, and size
+  each choice gives for the selected item.
 - audio defaults to the source format; MP3, M4A, Opus, FLAC, and WAV are available.
 - subtitles produce one UTF-8 `.txt` from an uploaded or automatic track.
   no speech transcription is performed.

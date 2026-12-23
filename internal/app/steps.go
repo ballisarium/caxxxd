@@ -313,8 +313,9 @@ func (a *App) askMode() (stage, error) {
 		backChoice,
 	}
 
+	soundOnly := len(a.info.Formats) > 0 && len(a.videoStreams()) == 0
 	initial := 0
-	if a.mode == domain.MediaModeAudio {
+	if a.mode == domain.MediaModeAudio || soundOnly {
 		initial = 1
 	}
 	if a.mode == domain.MediaModeSubtitles {
@@ -329,6 +330,10 @@ func (a *App) askMode() (stage, error) {
 	case 0:
 		if len(a.info.Formats) == 0 {
 			a.carry("No media streams available", "This item only offers subtitles. Choose Subtitles instead.")
+			return stageMode, nil
+		}
+		if soundOnly {
+			a.carry("No picture here", "This item is sound alone. Choose Audio instead.")
 			return stageMode, nil
 		}
 		a.mode = domain.MediaModeVideo
@@ -548,10 +553,6 @@ func (a *App) askVideoQuality() (stage, error) {
 
 	preset := presets[picked]
 	if preset.Manual {
-		if len(a.videoStreams()) == 0 {
-			a.carry("No video streams", "This item has nothing with a picture to choose from.")
-			return stageVideoQuality, nil
-		}
 		return stageManualVideo, nil
 	}
 
@@ -571,13 +572,17 @@ func qualityDetail(preset domain.VideoPreset) string {
 	}
 }
 
-// containerChoices are the containers caxxxd can remux into, in display order.
-var containerChoices = []struct {
+// containerChoice is a container caxxxd can remux into.
+type containerChoice struct {
 	container domain.VideoContainer
 	label     string
-	detail    string
-	note      string
-}{
+	// detail is what can be said of it in general, for when the streams this
+	// very item would put into it are not known.
+	detail string
+}
+
+// containerChoices are in display order.
+var containerChoices = []containerChoice{
 	{
 		container: domain.VideoContainerMKV,
 		label:     "MKV",
@@ -586,14 +591,77 @@ var containerChoices = []struct {
 	{
 		container: domain.VideoContainerMP4,
 		label:     "MP4",
-		detail:    "H.264 + AAC/M4A where available, better Apple compatibility",
-		note:      "MP4 compatibility may limit the maximum resolution, because caxxxd does not transcode video.",
+		detail:    "the best picture, whichever codec it comes in",
+	},
+	{
+		container: domain.VideoContainerMP4H264,
+		label:     "MP4 · H.264",
+		detail:    "for QuickTime and older devices, often in a lower resolution",
 	},
 	{
 		container: domain.VideoContainerWebM,
 		label:     "WebM",
-		detail:    "VP9/AV1 + Opus where available",
+		detail:    "AV1 or VP9 + Opus where available",
 	},
+}
+
+// containerDetail says what the item would be downloaded as. caxxxd does not
+// transcode, so the container decides which streams there are to choose from,
+// and that can cost resolution: the place to see it is before choosing.
+func (a *App) containerDetail(choice containerChoice) string {
+	if len(a.info.Formats) == 0 {
+		return choice.detail
+	}
+	streams := ytdlp.PresetStreams(a.info.Formats, choice.container, a.maxHeight)
+	if len(streams) == 0 {
+		return "not available for this item"
+	}
+	summary := streamSummary(streams, a.options.Section == nil)
+	if summary == "" {
+		return choice.detail
+	}
+
+	if choice.container == domain.VideoContainerMKV {
+		summary += " · recommended"
+	}
+	if note := quickTimeNote(choice.container, streams); note != "" {
+		summary += " · " + note
+	}
+	return summary
+}
+
+// quickTimeNote says whether an MP4 made of streams opens in QuickTime, or
+// nothing when their codecs do not tell: a site that does not name them leaves
+// nothing to promise.
+func quickTimeNote(container domain.VideoContainer, streams []ytdlp.Format) string {
+	if container != domain.VideoContainerMP4 && container != domain.VideoContainerMP4H264 || len(streams) == 0 {
+		return ""
+	}
+	sure := true
+	for _, stream := range streams {
+		for _, codec := range []string{stream.VideoCodec, stream.AudioCodec} {
+			switch codecName(codec) {
+			case "AV1", "VP9", "Opus", "Vorbis":
+				return "may not open in QuickTime"
+			case "H.264", "AAC":
+			default:
+				sure = sure && codec == "none"
+			}
+		}
+	}
+	if !sure {
+		return ""
+	}
+	return "opens in QuickTime"
+}
+
+func containerLabel(container domain.VideoContainer) string {
+	for _, option := range containerChoices {
+		if option.container == container {
+			return option.label
+		}
+	}
+	return strings.ToUpper(string(container))
 }
 
 func containerIndex(container domain.VideoContainer) int {
@@ -609,7 +677,7 @@ func containerIndex(container domain.VideoContainer) int {
 func (a *App) askContainer() (stage, error) {
 	choices := make([]Choice, 0, len(containerChoices)+1)
 	for _, option := range containerChoices {
-		choices = append(choices, Choice{Label: option.label, Detail: option.detail})
+		choices = append(choices, Choice{Label: option.label, Detail: a.containerDetail(option)})
 	}
 	choices = append(choices, backChoice)
 
@@ -621,11 +689,7 @@ func (a *App) askContainer() (stage, error) {
 		return stageVideoQuality, nil
 	}
 
-	option := containerChoices[picked]
-	a.container = option.container
-	if option.note != "" {
-		a.carry("About "+option.label, option.note)
-	}
+	a.container = containerChoices[picked].container
 	return stageReview, nil
 }
 
@@ -855,10 +919,18 @@ func (a *App) reviewFields() []ui.Field {
 		case a.manual.videoID != "":
 			fields = append(fields, ui.Field{Label: "Streams", Value: a.manual.videoID + " + " + a.manual.audioID})
 		default:
+			streams := ytdlp.PresetStreams(a.info.Formats, a.container, a.maxHeight)
+			container := containerLabel(a.container)
+			if note := quickTimeNote(a.container, streams); note != "" {
+				container += " · " + note
+			}
 			fields = append(fields,
 				ui.Field{Label: "Quality", Value: qualityLabel(a.maxHeight)},
-				ui.Field{Label: "Container", Value: strings.ToUpper(string(a.container))},
+				ui.Field{Label: "Container", Value: container},
 			)
+			if summary := streamSummary(streams, a.options.Section == nil); summary != "" {
+				fields = append(fields, ui.Field{Label: "Streams", Value: summary})
+			}
 		}
 	} else if a.mode == domain.MediaModeAudio {
 		fields = append(fields, ui.Field{Label: "Mode", Value: "Audio"})

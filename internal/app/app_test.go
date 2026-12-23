@@ -233,7 +233,7 @@ func TestInteractiveWholeVideoKeepsTheFullDownload(t *testing.T) {
 	session.requireScripted()
 	session.requireAsked("Time range")
 	session.requireNotDrawn("Time range: ")
-	session.requireArgs("-f", "bv*+ba/b")
+	session.requireArgs("-f", "bv*+ba/b[vcodec!~=?'^none']")
 }
 
 func TestInteractiveRangeIsValidatedShownAndDownloaded(t *testing.T) {

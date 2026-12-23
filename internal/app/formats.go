@@ -150,6 +150,77 @@ func shortCodec(codec string) string {
 	return codec
 }
 
+// streamSummary is what a file made of streams will hold, or nothing when the
+// site does not say how tall the picture is. The sizes a site reports are for
+// the whole item, so a clip goes without.
+func streamSummary(streams []ytdlp.Format, whole bool) string {
+	var (
+		picture     ytdlp.Format
+		codecs      []string
+		total       int64
+		approximate bool
+	)
+	for _, stream := range streams {
+		if stream.Height > picture.Height {
+			picture = stream
+		}
+		for _, codec := range []string{stream.VideoCodec, stream.AudioCodec} {
+			if name := codecName(codec); name != "" {
+				codecs = append(codecs, name)
+			}
+		}
+		size, estimate := stream.EffectiveSize()
+		whole = whole && size > 0
+		total += size
+		approximate = approximate || estimate
+	}
+	if picture.Height == 0 {
+		return ""
+	}
+
+	resolution := strconv.Itoa(picture.Height) + "p"
+	if picture.FPS > 30 {
+		resolution += fpsLabel(picture)
+	}
+	parts := []string{resolution}
+	if len(codecs) > 0 {
+		parts = append(parts, strings.Join(codecs, " + "))
+	}
+	if whole {
+		parts = append(parts, ui.FormatSize(total, approximate))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// codecNames are the codecs people know by another name than the one a file
+// carries.
+var codecNames = map[string]string{
+	"avc1": "H.264", "avc3": "H.264", "h264": "H.264", "x264": "H.264",
+	"hev1": "HEVC", "hvc1": "HEVC", "h265": "HEVC", "x265": "HEVC", "hevc": "HEVC",
+	"av01": "AV1", "av1": "AV1",
+	"vp09": "VP9", "vp9": "VP9", "vp08": "VP8", "vp8": "VP8",
+	"opus": "Opus", "vorbis": "Vorbis",
+	"mp3": "MP3", "mp4a.6b": "MP3", "mp4a.69": "MP3", "mp4a.40.34": "MP3",
+}
+
+// codecName is a codec as people call it, or nothing when it is absent or
+// unknown.
+func codecName(codec string) string {
+	if codec == "" || codec == "none" {
+		return ""
+	}
+	if ytdlp.IsAAC(codec) {
+		return "AAC"
+	}
+	short := strings.ToLower(shortCodec(codec))
+	for _, spelling := range []string{strings.ToLower(codec), short} {
+		if name, known := codecNames[spelling]; known {
+			return name
+		}
+	}
+	return short
+}
+
 func bitrateLabel(format ytdlp.Format) string {
 	bitrate := format.TotalBitrate
 	if bitrate <= 0 {

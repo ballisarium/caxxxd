@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			name:      "best quality in MKV",
 			quality:   "Best available",
 			container: "MKV",
-			want:      []string{"-f", "bv*+ba/b", "--merge-output-format", "mkv"},
+			want:      []string{"-f", "bv*+ba/b[vcodec!~=?'^none']", "--merge-output-format", "mkv"},
 		},
 		{
 			name:      "capped height in MP4",
@@ -30,7 +31,17 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			container: "MP4",
 			want: []string{
 				"-f",
-				"bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[ext=mp4][height<=1080]",
+				"bv*[vcodec!~=?'^(none|vp0?8)'][height<=1080]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)'][height<=1080]+ba/b[vcodec!~=?'^(none|vp0?8)'][height<=1080]",
+				"--merge-output-format", "mp4",
+			},
+		},
+		{
+			name:      "compatible MP4",
+			quality:   "Best available",
+			container: "MP4 · H.264",
+			want: []string{
+				"-f",
+				"bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']",
 				"--merge-output-format", "mp4",
 			},
 		},
@@ -40,7 +51,7 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			container: "WebM",
 			want: []string{
 				"-f",
-				"bv*[ext=webm][height<=720]+ba[ext=webm]/b[ext=webm][height<=720]",
+				"bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=720]+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=720]/b[ext=webm][vcodec!~=?'^none'][height<=720]",
 				"--merge-output-format", "webm",
 			},
 		},
@@ -64,17 +75,68 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 	}
 }
 
-func TestMP4SaysWhatItCosts(t *testing.T) {
+func TestEachContainerSaysWhatItGives(t *testing.T) {
+	// H.264 ends below the best picture here, the way it does on YouTube.
+	payload := []byte(`{
+		"id":"abc123","title":"Example Video","extractor_key":"Youtube","duration":125,
+		"formats":[
+			{"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","filesize":5242880},
+			{"format_id":"251","ext":"webm","vcodec":"none","acodec":"opus","filesize":5242880},
+			{"format_id":"137","ext":"mp4","height":1080,"fps":24,"vcodec":"avc1.640028","acodec":"none","filesize":157286400},
+			{"format_id":"401","ext":"mp4","height":2160,"fps":60,"vcodec":"av01.0.12M.08","acodec":"none","filesize_approx":681574400}
+		]
+	}`)
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
 		pick("Best available"),
 		pick("MP4"),
-		pick("Download"),
 		pick("Quit"),
-	)).run()
+	), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+	}).run()
 
-	session.requireDrawn("About MP4", "may limit the maximum resolution")
+	session.requireScripted()
+	want := []string{
+		"2160p60 · AV1 + Opus · ~655.0 MiB · recommended",
+		"2160p60 · AV1 + AAC · ~655.0 MiB · may not open in QuickTime",
+		"1080p · H.264 + AAC · 155.0 MiB · opens in QuickTime",
+		"2160p60 · AV1 + Opus · ~655.0 MiB",
+		"",
+	}
+	if got := session.prompter.detailsFor("Container"); !slices.Equal(got, want) {
+		t.Fatalf("the containers say\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	session.requireDrawn("MP4 · may not open in QuickTime", "Streams", "2160p60 · AV1 + AAC · ~655.0 MiB")
+}
+
+func TestMP3InsideAVideoIsNotCalledAAC(t *testing.T) {
+	// Both are spelled "mp4a" in a playlist, and only the rest tells them apart.
+	payload := []byte(`{
+		"id":"abc123","title":"Example Video","extractor_key":"Generic","duration":125,
+		"formats":[{"format_id":"0","ext":"mp4","height":720,"vcodec":"avc1.64001F","acodec":"mp4a.6B"}]
+	}`)
+	session := newSession(t, script(
+		text(link),
+		pick("Video"),
+		pick("Best available"),
+		pick("MP4"),
+		pick("Quit"),
+	), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+	}).run()
+
+	session.requireScripted()
+	want := []string{
+		"720p · H.264 + MP3 · recommended",
+		"720p · H.264 + MP3",
+		"not available for this item",
+		"not available for this item",
+		"",
+	}
+	if got := session.prompter.detailsFor("Container"); !slices.Equal(got, want) {
+		t.Fatalf("the containers say\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestAudioPresetsProduceExpectedRequests(t *testing.T) {
@@ -361,13 +423,12 @@ func TestManualTableColumnsStayAligned(t *testing.T) {
 	}
 }
 
-func TestManualPickingIsRefusedWithoutVideoStreams(t *testing.T) {
+func TestASongIsNotTakenForAVideo(t *testing.T) {
 	session := newSession(t, script(
 		text("https://example.test/track"),
 		pick("Video"),
-		pick("Manual format selection"),
-		pick("Best available"),
-		pick("MKV"),
+		pick("Audio"),
+		pick("Best source audio"),
 		pick("Download"),
 		pick("Quit"),
 	), func(options *app.Options) {
@@ -378,8 +439,8 @@ func TestManualPickingIsRefusedWithoutVideoStreams(t *testing.T) {
 	}).run()
 
 	session.requireScripted()
-	session.requireDrawn("No video streams")
-	session.requireArgs("-f", "bv*+ba/b")
+	session.requireDrawn("No picture here")
+	session.requireArgs("-f", "ba/b", "-x")
 }
 
 func TestAVideoOnlyStreamIsRefusedWhenThereIsNoSoundToPairIt(t *testing.T) {

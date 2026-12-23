@@ -53,15 +53,20 @@ func TestNormalizeFormatsClassifiesByTheNumbersWhenACodecIsMissing(t *testing.T)
 		{ID: "video", Extension: "mp4", Height: 1080, VideoBitrate: 3000, AudioCodec: "none"},
 		{ID: "picture-only", Extension: "mp4", Width: 1920, Height: 1080},
 		{ID: "sound-only", Extension: "mp3", AudioBitrate: 128, AudioSampleRate: 44100},
+		// Only one of the two is ruled out, and that settles the other.
+		{ID: "no-sound", Extension: "mp4", AudioCodec: "none"},
+		{ID: "no-picture", Extension: "mp3", VideoCodec: "none"},
 	}
 
 	got := ytdlp.NormalizeFormats(raw)
-	if len(got) != 3 {
-		t.Fatalf("NormalizeFormats kept %d of 3 streams: %#v", len(got), got)
+	if len(got) != 5 {
+		t.Fatalf("NormalizeFormats kept %d of 5 streams: %#v", len(got), got)
 	}
 
 	wanted := []ytdlp.FormatKind{
 		ytdlp.FormatKindVideo,
+		ytdlp.FormatKindVideo,
+		ytdlp.FormatKindAudio,
 		ytdlp.FormatKindVideo,
 		ytdlp.FormatKindAudio,
 	}

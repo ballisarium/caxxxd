@@ -375,7 +375,7 @@ func queueDescription(item queuedDownload) string {
 		if item.manual.chosen() {
 			parts = append(parts, "manual streams")
 		} else {
-			parts = append(parts, qualityLabel(item.maxHeight), strings.ToUpper(string(item.container)))
+			parts = append(parts, qualityLabel(item.maxHeight), containerLabel(item.container))
 		}
 	case domain.MediaModeAudio:
 		parts = append(parts, audioFormatLabel(item.audioFormat))

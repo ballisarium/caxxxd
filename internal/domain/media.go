@@ -18,6 +18,10 @@ const (
 	VideoContainerMKV  VideoContainer = "mkv"
 	VideoContainerMP4  VideoContainer = "mp4"
 	VideoContainerWebM VideoContainer = "webm"
+
+	// VideoContainerMP4H264 is an MP4 file that also stays with H.264 and AAC,
+	// trading the best picture for one that QuickTime and older devices open.
+	VideoContainerMP4H264 VideoContainer = "mp4-h264"
 )
 
 // AudioFormat is the audio output format. AudioFormatSource keeps whatever the

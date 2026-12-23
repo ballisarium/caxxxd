@@ -237,6 +237,7 @@ type scriptPrompter struct {
 type menu struct {
 	question string
 	labels   []string
+	details  []string
 }
 
 func script(answers ...answer) *scriptPrompter {
@@ -284,10 +285,12 @@ func (s *scriptPrompter) Choose(question string, choices []app.Choice, _ int) (i
 	s.questions = append(s.questions, question)
 
 	labels := make([]string, 0, len(choices))
+	details := make([]string, 0, len(choices))
 	for _, choice := range choices {
 		labels = append(labels, choice.Label)
+		details = append(details, choice.Detail)
 	}
-	s.menus = append(s.menus, menu{question: question, labels: labels})
+	s.menus = append(s.menus, menu{question: question, labels: labels, details: details})
 	if strings.HasPrefix(question, "Time range") && s.autoWholeVideo {
 		for index, choice := range choices {
 			if choice.Label == "Whole video" {
@@ -323,6 +326,16 @@ func (s *scriptPrompter) menuFor(prefix string) []string {
 	for _, offered := range s.menus {
 		if strings.HasPrefix(offered.question, prefix) {
 			return offered.labels
+		}
+	}
+	return nil
+}
+
+// detailsFor is menuFor for the explanations next to the options.
+func (s *scriptPrompter) detailsFor(prefix string) []string {
+	for _, offered := range s.menus {
+		if strings.HasPrefix(offered.question, prefix) {
+			return offered.details
 		}
 	}
 	return nil

@@ -63,31 +63,6 @@ func TestTheReviewScreenDropsTheMediaCardForItsOwnSummary(t *testing.T) {
 	t.Fatal("no review screen was drawn")
 }
 
-func TestANoticeFoundAtTheEndOfAStepIsShownOnTheNextOne(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("Video"),
-		pick("Best available"),
-		pick("MP4"),
-		pick("Quit"),
-	)).onATerminal().run()
-
-	session.requireScripted()
-
-	for _, screen := range session.screens() {
-		if !strings.Contains(screen, "About MP4") {
-			continue
-		}
-		// The note was discovered on the container screen, which is gone by
-		// the time it can be read, so it belongs to the review.
-		if !strings.Contains(screen, "Ready to download") {
-			t.Fatalf("the note was left on a screen that is not the review:\n%s", screen)
-		}
-		return
-	}
-	t.Fatal("the MP4 note was lost when its screen was cleared")
-}
-
 func TestARefusedFolderIsExplainedOnTheScreenThatFollows(t *testing.T) {
 	session := newSession(t, script(
 		text(link),

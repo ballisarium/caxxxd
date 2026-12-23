@@ -133,7 +133,7 @@ func TestIntegrationDownloadRunsTheBuiltCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCommand: %v", err)
 	}
-	assertContainsSequence(t, args, "-f", "bv*+ba/b")
+	assertContainsSequence(t, args, "-f", "bv*+ba/b[vcodec!~=?'^none']")
 
 	events, err := ytdlp.Downloader{Binary: "yt-dlp"}.Start(context.Background(), args)
 	if err != nil {

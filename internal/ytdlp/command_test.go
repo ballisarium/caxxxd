@@ -19,7 +19,7 @@ func TestBuildBestVideoMKV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertContainsSequence(t, args, "-f", "bv*+ba/b")
+	assertContainsSequence(t, args, "-f", "bv*+ba/b[vcodec!~=?'^none']")
 	assertContainsSequence(t, args, "--merge-output-format", "mkv")
 	assertContainsSequence(t, args, "--remux-video", "mkv")
 	assertContainsSequence(t, args, "-P", "/tmp/out")
@@ -153,37 +153,49 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "best mkv",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMKV},
-			selector:  "bv*+ba/b",
+			selector:  "bv*+ba/b[vcodec!~=?'^none']",
 			container: "mkv",
 		},
 		{
 			name:      "1080p mkv",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMKV, MaxHeight: 1080},
-			selector:  "bv*[height<=1080]+ba/b[height<=1080]",
+			selector:  "bv*[height<=1080]+ba/b[vcodec!~=?'^none'][height<=1080]",
 			container: "mkv",
 		},
 		{
 			name:      "best mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4},
-			selector:  "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]",
+			selector:  "bv*[vcodec!~=?'^(none|vp0?8)']+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)']+ba/b[vcodec!~=?'^(none|vp0?8)']",
 			container: "mp4",
 		},
 		{
 			name:      "720p mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4, MaxHeight: 720},
-			selector:  "bv*[vcodec^=avc1][height<=720]+ba[acodec^=mp4a]/b[ext=mp4][height<=720]",
+			selector:  "bv*[vcodec!~=?'^(none|vp0?8)'][height<=720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)'][height<=720]+ba/b[vcodec!~=?'^(none|vp0?8)'][height<=720]",
+			container: "mp4",
+		},
+		{
+			name:      "compatible mp4",
+			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264},
+			selector:  "bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']",
+			container: "mp4",
+		},
+		{
+			name:      "720p compatible mp4",
+			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264, MaxHeight: 720},
+			selector:  "bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720]",
 			container: "mp4",
 		},
 		{
 			name:      "best webm",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerWebM},
-			selector:  "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]",
+			selector:  "bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)']+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)']/b[ext=webm][vcodec!~=?'^none']",
 			container: "webm",
 		},
 		{
 			name:      "1440p webm",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerWebM, MaxHeight: 1440},
-			selector:  "bv*[ext=webm][height<=1440]+ba[ext=webm]/b[ext=webm][height<=1440]",
+			selector:  "bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440]+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440]/b[ext=webm][vcodec!~=?'^none'][height<=1440]",
 			container: "webm",
 		},
 	}

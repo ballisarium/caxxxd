@@ -45,8 +45,9 @@ func NormalizeFormats(raw []RawFormat) []Format {
 	result := make([]Format, 0, len(raw))
 	for _, item := range raw {
 		// yt-dlp writes "none" when a stream is absent and leaves the field
-		// out when it does not know. Absent rules a stream out; unknown only
-		// means the answer has to come from the numbers next to it.
+		// out when it does not know. Absent rules a stream out, which leaves the
+		// other one; unknown only means the answer has to come from the numbers
+		// next to it.
 		videoAbsent := item.VideoCodec == "none"
 		audioAbsent := item.AudioCodec == "none"
 		if videoAbsent && audioAbsent {
@@ -54,9 +55,9 @@ func NormalizeFormats(raw []RawFormat) []Format {
 		}
 
 		hasVideo := !videoAbsent &&
-			(codecNamed(item.VideoCodec) || item.Height > 0 || item.Width > 0 || item.VideoBitrate > 0)
+			(audioAbsent || codecNamed(item.VideoCodec) || item.Height > 0 || item.Width > 0 || item.VideoBitrate > 0)
 		hasAudio := !audioAbsent &&
-			(codecNamed(item.AudioCodec) || item.AudioBitrate > 0 || item.AudioSampleRate > 0)
+			(videoAbsent || codecNamed(item.AudioCodec) || item.AudioBitrate > 0 || item.AudioSampleRate > 0)
 
 		// Nothing said either way — a direct file link, say — stays a combined
 		// stream, because that is the only claim that cannot be wrong twice.
