@@ -31,7 +31,10 @@ func (a *App) recordHistory() {
 	}
 	switch a.mode {
 	case domain.MediaModeVideo:
-		entry.VideoContainer = a.container
+		// Streams picked by hand keep the container they come in.
+		if !a.manual.chosen() {
+			entry.VideoContainer = a.container
+		}
 	case domain.MediaModeAudio:
 		entry.AudioFormat = a.audioFormat
 	}

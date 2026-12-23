@@ -236,6 +236,28 @@ func TestRecordHistoryStoresCompletedFileWithoutSessionData(t *testing.T) {
 	}
 }
 
+func TestHistoryDoesNotGuessTheContainerOfHandPickedStreams(t *testing.T) {
+	app, history, _ := newHistoryTestApp(t)
+	path := filepath.Join(filepath.Dir(history.Path), "done.mp4")
+	if err := os.WriteFile(path, []byte("verified media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.completedPath = path
+	app.mode = domain.MediaModeVideo
+	app.container = domain.VideoContainerMKV
+	app.manual = manualSelection{muxedID: "18"}
+
+	app.recordHistory()
+
+	entries, err := history.Load()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("history = %#v, %v", entries, err)
+	}
+	if entries[0].VideoContainer != "" {
+		t.Fatalf("history says %q about an MP4 picked by hand", entries[0].VideoContainer)
+	}
+}
+
 func TestRecordHistoryFailureIsNonFatalAndCarriesHint(t *testing.T) {
 	app, _, _ := newHistoryTestApp(t)
 	app.completedPath = filepath.Join(t.TempDir(), "missing.mp4")
