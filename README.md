@@ -181,6 +181,11 @@ yt-dlp reads cookies for each lookup and download. caxxxd saves only the browser
 name, never a cookie export. macOS may ask for browser-data or Keychain access.
 global yt-dlp configuration is ignored to keep this flow predictable.
 
+if caxxxd reports **Browser cookies unavailable** for a browser you use, macOS
+may be blocking your terminal. turn the terminal on in **System Settings >
+Privacy & Security > Full Disk Access**, then quit and reopen it. this gives
+every command run in that terminal access to your files.
+
 if a site returns HTTP 403, try updating `yt-dlp` with `brew upgrade yt-dlp`
 and selecting a signed-in browser. cookies cannot guarantee access to every item.
 

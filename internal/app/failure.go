@@ -77,6 +77,8 @@ func classifyMetadataError(err error) Failure {
 		return cookieFailure(detail)
 	case containsAny(haystack, "403 forbidden", "http error 403", "sign in to confirm"):
 		return accessFailure(detail)
+	case siteWantsCookies(haystack):
+		return siteCookiesFailure(detail)
 	case errors.Is(err, ytdlp.ErrNoFormats):
 		return Failure{
 			Category: FailureNoFormats,
@@ -148,6 +150,8 @@ func classifyDownloadError(err error, logs []string) Failure {
 		return cookieFailure(detail)
 	case containsAny(haystack, "403 forbidden", "http error 403", "sign in to confirm"):
 		return accessFailure(detail)
+	case siteWantsCookies(haystack):
+		return siteCookiesFailure(detail)
 	case containsAny(haystack, "video unavailable", "private video", "members-only", "has been removed", "sign in to confirm", "drm"):
 		return Failure{
 			Category: FailureUnavailable,
@@ -183,17 +187,42 @@ func classifyDownloadError(err error, logs []string) Failure {
 
 func cookieFailure(detail string) Failure {
 	return Failure{Category: FailureCookies,
-		NextStep: "Check macOS browser-data and Keychain permissions, or choose another signed-in browser with caxxxd --cookies.",
+		NextStep: "macOS may be blocking this terminal. Allow it in System Settings > Privacy & Security > Full Disk Access, then quit and reopen it. Or choose another browser with caxxxd --cookies.",
 		Detail:   detail}
 }
 
+// cookieProblem reports whether yt-dlp could not read the browser's cookie
+// store. A store macOS hides from the terminal is reported as missing, not as
+// a permission error. Sites also mention cookies when they want an account, so
+// the word alone proves nothing.
 func cookieProblem(detail string) bool {
 	for _, line := range strings.Split(detail, "\n") {
-		if containsAny(line, "cookie", "keychain") && containsAny(line, "error", "failed", "could not", "permission denied") {
+		switch {
+		case strings.Contains(line, "could not find") && strings.Contains(line, "cookies database"),
+			strings.Contains(line, "no such table: cookies"),
+			containsAny(line, "operation not permitted", "permission denied") &&
+				containsAny(line, "/cookies'", "/cookies.sqlite'", "/cookies.binarycookies'"):
 			return true
 		}
 	}
 	return false
+}
+
+// siteWantsCookies reports whether the site itself asked for a browser session.
+// Only error lines count: yt-dlp gives the same hint in harmless warnings.
+func siteWantsCookies(detail string) bool {
+	for _, line := range strings.Split(detail, "\n") {
+		if strings.Contains(line, "error:") && containsAny(line, "--cookies", "cookies (not necessarily logged in) are needed") {
+			return true
+		}
+	}
+	return false
+}
+
+func siteCookiesFailure(detail string) Failure {
+	return Failure{Category: FailureUnavailable,
+		NextStep: "The site wants a browser session. Open this item in your browser and sign in if asked, then choose that browser with caxxxd --cookies.",
+		Detail:   detail}
 }
 
 func accessFailure(detail string) Failure {
@@ -202,7 +231,7 @@ func accessFailure(detail string) Failure {
 		category = FailureUnavailable
 	}
 	return Failure{Category: category,
-		NextStep: "The site refused access. Update yt-dlp (brew upgrade yt-dlp), or enable your signed-in browser with caxxxd --cookies and try again.",
+		NextStep: "The site refused access. Update yt-dlp (brew upgrade yt-dlp), or choose your signed-in browser with caxxxd --cookies and try again.",
 		Detail:   detail}
 }
 
