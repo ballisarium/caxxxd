@@ -496,6 +496,7 @@ func (a *App) resetForNextDownload() {
 	a.logs = nil
 	a.failure = Failure{}
 	a.completedPath = ""
+	a.queueRunning = false
 	a.clearManualSelection()
 }
 

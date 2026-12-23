@@ -159,6 +159,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 				return stageReview, ctx.Err()
 			}
 			if conversionCancelled {
+				a.queueRunning = false
 				body := []string{"No transcript was written."}
 				if cleanupErr != nil {
 					body = append(body, cleanupErr.Error())
@@ -184,6 +185,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 			sectionOutcome, sectionErr := a.trimSection(ctx)
 			switch sectionOutcome {
 			case outcomeCancelled:
+				a.queueRunning = false
 				a.carry("Clipping cancelled",
 					"The downloaded file was left in place and was not replaced.",
 					"Finish the clip from the download step when you are ready.")
@@ -592,7 +594,12 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 
 		switch {
 		case picked < len(ways):
-			if ways[picked].next != stageDownload {
+			switch ways[picked].next {
+			case stageDownload:
+			case stageQueue:
+				// The skipped item is done with. The queue keeps the rest.
+				a.resetForNextDownload()
+			default:
 				a.queueRunning = false
 			}
 			return ways[picked].next, nil
