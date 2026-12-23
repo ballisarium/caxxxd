@@ -6,6 +6,19 @@ import (
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
+// changeCookies opens the cookie settings from the opening menu. There, a
+// setting that could not be saved is a note rather than the end of the session.
+func (a *App) changeCookies() (stage, error) {
+	err := a.configureCookies()
+	if errors.Is(err, ErrInterrupted) {
+		return stageCookies, err
+	}
+	if err != nil {
+		a.carry("Browser cookies were not changed", err.Error())
+	}
+	return stageSource, nil
+}
+
 func (a *App) configureCookies() error {
 	a.console.Panel("Browser cookies",
 		"Use the account already signed in to your local browser.",
@@ -20,7 +33,7 @@ func (a *App) configureCookies() error {
 			initial = i + 1
 		}
 	}
-	choices = append(choices, Choice{Label: "Cancel", Detail: "keep the current setting"})
+	choices = append(choices, Choice{Label: "Cancel", Detail: "keep the current setting", Apart: true, Quiet: true})
 	picked, err := a.prompt.Choose("Use cookies from", choices, initial)
 	if errors.Is(err, ErrBack) {
 		return nil

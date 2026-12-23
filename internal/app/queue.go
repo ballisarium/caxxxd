@@ -248,7 +248,7 @@ func (a *App) askQueue() (stage, error) {
 		itemStart := len(choices)
 		for index, item := range a.queue {
 			choices = append(choices, Choice{
-				Label:  fmt.Sprintf("%d · %s", index+1, ui.Truncate(queueTitle(item.info), a.console.Width()-16)),
+				Label:  fmt.Sprintf("%d · %s", index+1, queueTitle(item.info)),
 				Detail: queueDescription(item),
 			})
 		}
@@ -271,7 +271,7 @@ func (a *App) askQueue() (stage, error) {
 		}
 
 		item := a.queue[itemIndex]
-		a.console.Panel("Queued item", a.console.Fields(queueFields(item, a.options.Home))...)
+		a.console.PanelFields("Queued item", queueFields(item, a.options.Home))
 		action, err := a.prompt.Choose("Queued item", []Choice{
 			{Label: "Remove from queue", Detail: "discard this reviewed selection"},
 			backChoice,

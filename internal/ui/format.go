@@ -127,13 +127,3 @@ func Truncate(text string, width int) string {
 		return runewidth.Truncate(text, width, "…")
 	}
 }
-
-// padLeft right-aligns text within width columns, for the numbers that read as
-// a column rather than as a label.
-func padLeft(text string, width int) string {
-	gap := width - runewidth.StringWidth(text)
-	if gap <= 0 {
-		return text
-	}
-	return strings.Repeat(" ", gap) + text
-}

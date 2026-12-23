@@ -199,9 +199,8 @@ func TestStreamRowDescribesEveryKindOfStream(t *testing.T) {
 }
 
 func TestStreamRowsShareTheirColumns(t *testing.T) {
-	// The heading is printed through Accent, which indents by one column, and
-	// the menu indents every row by two: its selector, or the blank in its
-	// place. Both are spelled out here because the alignment depends on them.
+	// The menu indents its column headings by one column and every row by two:
+	// its selector, or the blank in its place. Both are spelled out here because the alignment depends on them.
 	header := " " + fullTable.header()
 	row := "  " + fullTable.row(ytdlp.Format{
 		ID: "137", Kind: ytdlp.FormatKindVideo, Extension: "mp4",

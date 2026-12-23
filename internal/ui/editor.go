@@ -43,7 +43,12 @@ func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) 
 
 	// Said here rather than by the caller: these keys exist because the editor
 	// below is running, and only while it is.
-	c.Hint("Esc back. Ctrl+C exits. Ctrl+U clears.")
+	c.draw(func() {
+		for _, line := range c.keyLines(c.width-2*margin, "Enter", "Confirm", "Esc", "Back", "Ctrl+U", "Clear", "Ctrl+C", "Quit") {
+			c.line(indent(line))
+		}
+		c.line("")
+	})
 
 	editor := term.NewTerminal(readWriter{
 		// The prefill is fed in ahead of the keyboard, which is what makes it
@@ -58,7 +63,7 @@ func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) 
 	// it would follow caxxxd out and into the shell.
 	defer editor.SetBracketedPasteMode(false)
 
-	stopResize := watchResize(in, editor)
+	stopResize := c.watchResize(in, editor)
 	defer stopResize()
 
 	line, err := editor.ReadLine()
@@ -73,8 +78,12 @@ func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) 
 
 // watchResize keeps the editor's idea of the terminal in step with the window
 // while a line is being typed. Without it a resize mid-URL leaves the editor
-// wrapping and placing the cursor by the old width.
-func watchResize(in *os.File, editor *term.Terminal) func() {
+// wrapping and placing the cursor by the old width. The rest of the screen is
+// drawn again above the line: the editor clears what it has drawn, writes the
+// screen in its place, and puts the line back under it.
+//
+// Until the returned function has run, nothing else may use the console.
+func (c *Console) watchResize(in *os.File, editor *term.Terminal) func() {
 	resize := func() {
 		width, height, err := term.GetSize(int(in.Fd()))
 		if err != nil || width <= 0 || height <= 0 {
@@ -84,11 +93,14 @@ func watchResize(in *os.File, editor *term.Terminal) func() {
 			return
 		}
 		_ = editor.SetSize(width, height)
+		if c.resized() {
+			_, _ = editor.Write(c.relaidOut())
+		}
 	}
-	resize()
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGWINCH)
+	resize()
 
 	done := make(chan struct{})
 	finished := make(chan struct{})

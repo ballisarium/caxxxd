@@ -108,8 +108,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 
 	a.savePreferences()
 
-	a.console.Accent(ui.Truncate(a.info.Title, a.console.Width()-2))
-	a.console.Hint("Ctrl+C stops the download, and the ffmpeg it started with it.")
+	a.console.Heading(a.info.Title, "Ctrl+C stops the download · Saving to "+collapseHome(a.outputDir, a.options.Home))
 	result, runErr := a.stream(ctx, args)
 
 	switch result {
@@ -369,11 +368,8 @@ func (a *App) classifyOutcome(ctx, runCtx context.Context, err error) outcome {
 	}
 }
 
-// progressSample turns one yt-dlp sample into the line under the bar.
-//
-// The separators are deliberately plain: pterm measures the text around the
-// bar in bytes, so a line full of multi-byte glyphs would shorten the bar it
-// is supposed to describe.
+// progressSample turns one yt-dlp sample into the line of numbers. The parts
+// are joined plainly here; the view decides how to set them apart.
 func progressSample(progress ytdlp.Progress, phase string, partsDone int) ui.Sample {
 	total, known := progress.Total()
 
@@ -456,8 +452,8 @@ func (a *App) savePreferences() {
 func (a *App) reportSuccess() (stage, error) {
 	fields := []ui.Field{}
 	if a.completedPath != "" {
-		// Fields fits both of these to the panel on its own, shortening a
-		// path from its front and a name from its end.
+		// The card fits both of these on its own, shortening a path from its
+		// front and a name from its end.
 		fields = append(fields,
 			ui.Field{Label: "File", Value: filepath.Base(a.completedPath)},
 			ui.Field{Label: "Folder", Value: collapseHome(filepath.Dir(a.completedPath), a.options.Home)},
@@ -472,7 +468,7 @@ func (a *App) reportSuccess() (stage, error) {
 		// Redrawn on every pass so that revealing the file, which has something
 		// of its own to say, does not stack up under the menu.
 		a.screen(stageDownload)
-		a.console.Success("Download complete", a.console.Fields(fields)...)
+		a.console.SuccessFields("Download complete", fields)
 
 		choices := []Choice{}
 		openIndex := -1
@@ -580,7 +576,7 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 			choices = append(choices, Choice{Label: way.label, Detail: way.detail})
 		}
 		choices = append(choices,
-			Choice{Label: detailsLabel(details), Detail: "the raw output caxxxd kept"},
+			Choice{Label: detailsLabel(details), Detail: "the raw output caxxxd kept", Apart: true},
 			quitChoice,
 		)
 

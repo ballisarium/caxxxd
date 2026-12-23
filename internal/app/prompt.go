@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/ui"
 )
@@ -19,10 +18,19 @@ var ErrBack = ui.ErrBack
 // errNoSuchChoice means the menu returned something that was never offered.
 var errNoSuchChoice = errors.New("the menu returned an unknown option")
 
-// Choice is one option in a menu. Detail is the quiet half of the row.
+// Choice is one option in a menu. Detail is the quiet half of the row, Search is
+// what typing looks through when the row does not show all of it, Apart starts a
+// new group of rows, and Quiet marks a way out rather than a choice.
 type Choice struct {
 	Label  string
 	Detail string
+	Search string
+	Apart  bool
+	Quiet  bool
+}
+
+func (c Choice) item(id string) ui.MenuItem {
+	return ui.MenuItem{ID: id, Label: c.Label, Detail: c.Detail, Search: c.Search, Apart: c.Apart, Quiet: c.Quiet}
 }
 
 // Prompter asks the user for one decision at a time.
@@ -42,6 +50,18 @@ type Prompter interface {
 	Choose(question string, choices []Choice, initial int) (int, error)
 }
 
+// pastePrompter is a Prompter whose menus can also be answered by pasting. The
+// pasted text is returned instead of an index when there is any.
+type pastePrompter interface {
+	ChooseOrPaste(question string, choices []Choice, initial int) (int, string, error)
+}
+
+// tablePrompter is a Prompter that asks for a table again in another shape when
+// the window changes width. The rows and their order stay the same.
+type tablePrompter interface {
+	ChooseRow(layout func(width int) (string, []Choice), initial int) (int, error)
+}
+
 // filterThreshold is the menu size past which type-to-search is worth showing.
 // The stream tables are the only lists that ever reach it.
 const filterThreshold = 9
@@ -51,13 +71,8 @@ const filterThreshold = 9
 func filterable(options int) bool { return options >= filterThreshold }
 
 // menuHeight is the tallest a menu is allowed to be before it starts scrolling.
-const menuHeight = 8
-
-// selectorColumns is what the menu spends before a row. While choosing, that
-// is two: the selector, or the blank standing in for it. The line it leaves
-// behind once a choice is made is indented by four, and the budget has to
-// cover the wider of the two or that last line wraps.
-const selectorColumns = 4
+// A shorter terminal scrolls sooner.
+const menuHeight = 16
 
 // TerminalPrompter asks through the terminal with arrow-key menus and editable
 // text fields. Both restore the terminal before returning an interruption.
@@ -73,11 +88,8 @@ func NewTerminalPrompter(console *ui.Console) TerminalPrompter {
 
 // Text asks for one line of input.
 func (p TerminalPrompter) Text(question, hint, initial string) (string, error) {
-	if hint != "" {
-		p.console.Hint(hint)
-	}
-
-	value, err := p.console.ReadLine(p.in, p.askLine(question), initial)
+	p.console.Heading(question, hint)
+	value, err := p.console.ReadLine(p.in, "  "+p.console.Theme().Glow.Sprint("❯")+" ", initial)
 	p.console.Blank()
 
 	if err != nil {
@@ -92,20 +104,51 @@ func (p TerminalPrompter) Text(question, hint, initial string) (string, error) {
 
 // Choose shows a menu of choices.
 func (p TerminalPrompter) Choose(question string, choices []Choice, initial int) (int, error) {
+	return p.choose(choices, initial, func(items []ui.MenuItem, selected string) (string, error) {
+		return p.console.SelectItems(p.in, question, items, selected, menuHeight, filterable(len(items)))
+	})
+}
+
+// ChooseOrPaste shows a menu of choices that pasted text answers as well.
+func (p TerminalPrompter) ChooseOrPaste(question string, choices []Choice, initial int) (int, string, error) {
+	picked, err := p.choose(choices, initial, func(items []ui.MenuItem, selected string) (string, error) {
+		return p.console.SelectOrPaste(p.in, question, items, selected, menuHeight)
+	})
+	var pasted *ui.ErrPasted
+	if errors.As(err, &pasted) {
+		return 0, pasted.Text, nil
+	}
+	return picked, "", err
+}
+
+// ChooseRow shows a menu that is a table.
+func (p TerminalPrompter) ChooseRow(layout func(width int) (string, []Choice), initial int) (int, error) {
+	_, choices := layout(p.console.Width())
+	return p.choose(choices, initial, func(items []ui.MenuItem, selected string) (string, error) {
+		return p.console.SelectTable(p.in, func(width int) (string, []ui.MenuItem) {
+			question, choices := layout(width)
+			return question, menuItems(choices)
+		}, selected, menuHeight, filterable(len(items)))
+	})
+}
+
+func menuItems(choices []Choice) []ui.MenuItem {
+	items := make([]ui.MenuItem, len(choices))
+	for i, choice := range choices {
+		items[i] = choice.item(strconv.Itoa(i))
+	}
+	return items
+}
+
+func (p TerminalPrompter) choose(choices []Choice, initial int, ask func([]ui.MenuItem, string) (string, error)) (int, error) {
 	if len(choices) == 0 {
 		return 0, errNoSuchChoice
 	}
-
-	labels := menuLabels(choices, p.console.Width()-selectorColumns)
-	if initial < 0 || initial >= len(labels) {
+	if initial < 0 || initial >= len(choices) {
 		initial = 0
 	}
 
-	items := make([]ui.MenuItem, len(choices))
-	for i := range choices {
-		items[i] = ui.MenuItem{ID: strconv.Itoa(i), Label: labels[i], Detail: choices[i].Detail}
-	}
-	key, err := p.console.SelectItems(p.in, p.ask(question), items, strconv.Itoa(initial), menuHeight, filterable(len(labels)))
+	key, err := ask(menuItems(choices), strconv.Itoa(initial))
 	p.console.Blank()
 	if errors.Is(err, ErrBack) {
 		for i, choice := range choices {
@@ -134,18 +177,13 @@ func (p TerminalPrompter) ChooseLive(question string, choices func() ([]LiveChoi
 		if err != nil {
 			return nil, err
 		}
-		static := make([]Choice, len(rows))
-		for i := range rows {
-			static[i] = rows[i].Choice
-		}
-		labels := menuLabels(static, p.console.Width()-selectorColumns)
 		menu := make([]ui.MenuItem, len(rows))
-		for i := range rows {
-			menu[i] = ui.MenuItem{ID: rows[i].Key, Label: labels[i], Detail: rows[i].Detail}
+		for i, row := range rows {
+			menu[i] = row.item(row.Key)
 		}
 		return menu, nil
 	}
-	selected, err := p.console.SelectLive(p.in, p.ask(question), items, initial, menuHeight, true)
+	selected, err := p.console.SelectLive(p.in, question, items, initial, menuHeight, true)
 	p.console.Blank()
 	if errors.Is(err, ErrBack) {
 		rows, readErr := choices()
@@ -164,76 +202,8 @@ func (p TerminalPrompter) ChooseLive(question string, choices func() ([]LiveChoi
 	return selected, err
 }
 
-// ask styles a question for the interactive menu. The menu adds its own
-// delimiter after the text; the line editor is handed the whole prompt and
-// needs one written in.
-func (p TerminalPrompter) ask(question string) string {
-	parts := strings.SplitN(menuQuestionText(question), "\n", 2)
-	// The menu appends its delimiter after the full prompt text. Keeping the rule
-	// above the question leaves that delimiter attached to the question rather
-	// than drawing it onto the separator.
-	return p.console.Theme().Lift.Sprint(parts[0]) + "\n" + p.console.Theme().Glow.Sprint(parts[1])
-}
-
-func menuQuestionText(question string) string {
-	width := max(len([]rune(question)), 1)
-	return strings.Repeat("─", width) + "\n" + question
-}
-
-// askLine is the prompt a line editor draws, delimiter and all.
-func (p TerminalPrompter) askLine(question string) string {
-	return p.console.Theme().OnKlein.Sprint("▶") + " " + p.console.Theme().Ink.Sprint(question+": ")
-}
-
-// menuLabels lays the choices out as aligned rows, none wider than room.
-//
-// A row that does not fit wraps, and a wrapped row breaks the menu rather than
-// merely looking untidy: the menu redraws by counting newlines, not by asking
-// where the terminal folded a line, so the overflow stays on screen as the
-// selection moves. The detail is the half that gets shortened, because the
-// label is what is being chosen.
-//
-// The rows stay free of colour on purpose: the menu matches the type-to-search
-// filter against these exact strings, and escape sequences inside them would
-// make a search for "1080" miss the row that shows it.
-func menuLabels(choices []Choice, room int) []string {
-	// Only the rows that carry a detail are aligned against each other. A menu
-	// can hold both a table of streams, whose rows are one long label, and a
-	// way back with a few words after it; aligning those together would push
-	// the few words off to where the table ends.
-	label := 0
-	for _, choice := range choices {
-		if choice.Detail == "" {
-			continue
-		}
-		if width := len([]rune(choice.Label)); width > label {
-			label = width
-		}
-	}
-
-	labels := make([]string, 0, len(choices))
-	seen := make(map[string]bool, len(choices))
-	for _, choice := range choices {
-		row := choice.Label
-		if choice.Detail != "" {
-			row = ui.Pad(row, label) + "   " + choice.Detail
-		}
-		row = ui.Truncate(row, room)
-
-		// Keep displayed labels distinct even when truncation makes two options
-		// look identical. The selection itself retains the original index.
-		for seen[row] {
-			row += " "
-		}
-		seen[row] = true
-
-		labels = append(labels, row)
-	}
-	return labels
-}
-
 // backChoice is the row every menu that can go back ends with.
-var backChoice = Choice{Label: "‹ Back", Detail: "return to the previous step"}
+var backChoice = Choice{Label: "‹ Back", Apart: true, Quiet: true}
 
 // quitChoice leaves caxxxd.
-var quitChoice = Choice{Label: "Quit", Detail: "leave caxxxd"}
+var quitChoice = Choice{Label: "Quit", Quiet: true}

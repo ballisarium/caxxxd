@@ -16,7 +16,7 @@ func TestOpeningMenuExplainsSourcesAndReturnsToDownload(t *testing.T) {
 	s.run()
 	s.requireScripted()
 	s.requireDrawn("YouTube", "HLS", "DASH", "Example Video")
-	if s.prompter.questions[0] != "Download from" {
+	if s.prompter.questions[0] != sourceQuestion {
 		t.Fatal("the opening screen must offer a source menu")
 	}
 }

@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"bytes"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/mattn/go-runewidth"
@@ -16,23 +18,19 @@ import (
 const (
 	MinWidth = 40
 	MaxWidth = 104
+
+	// margin is the column every line of text starts on. Cards and the selected
+	// row reach out over it, so their text lands on the same column.
+	margin = 2
 )
 
 // Field is one label/value pair inside a panel.
 type Field struct {
 	Label string
 	Value string
-}
-
-// Status is the state the status bar reports. It outlives any single step,
-// which is what makes the bar worth looking at.
-type Status struct {
-	Version     string
-	Tools       string
-	Destination string
-	Step        int
-	Steps       int
-	Title       string
+	// Whole is for a value that is no use in part, such as a command to run. It
+	// goes on in the next row instead of being shortened.
+	Whole bool
 }
 
 // Console draws every part of caxxxd that is not a prompt. All output goes
@@ -42,31 +40,41 @@ type Console struct {
 	out         io.Writer
 	width       int
 	widthPinned bool
-	status      Status
+	steps       []string
 	clears      bool
 	animates    bool
 	raw         bool
 	screenRows  int
 
-	// lastBar is the status the bar currently on screen was drawn from, so a
-	// step that changes nothing does not draw it again.
-	lastBar  Status
-	barDrawn bool
+	// drawnStep is the step the bar currently on screen shows, so several
+	// questions in one step do not draw it again. Zero is no bar at all.
+	drawnStep int
+
+	// hero is the animated name on this screen, when it has one.
+	hero *wave
+
+	// parts is how the current screen was drawn, and columns and rows the window
+	// it was drawn for, so that another window gets it drawn again.
+	parts   []func()
+	drawing bool
+	columns int
+	rows    int
 }
 
 // NewConsole returns a Console drawing to out at the terminal's width.
 func NewConsole(out io.Writer) *Console {
 	terminal := isTerminal(out)
-	return &Console{
+	console := &Console{
 		theme: NewTheme(),
 		out:   out,
-		width: terminalWidth(),
 		// Both are the same question asked twice: is there a screen to draw
 		// on. A file keeps every frame an animation ever drew, so in one it
 		// draws none of them.
 		clears:   terminal,
 		animates: terminal,
 	}
+	console.measure()
+	return console
 }
 
 // MatchOutput adjusts styling to what out can actually show, and honours
@@ -109,13 +117,82 @@ func (c *Console) Screen() {
 	if c.clears {
 		_, _ = io.WriteString(c.out, "\x1b[H\x1b[2J")
 	}
-	// A screen is also the moment to notice that the window changed size: the
-	// next one is about to be drawn, and it may as well be drawn to fit.
-	if !c.widthPinned {
-		c.width = terminalWidth()
-	}
-	c.barDrawn = false
+	c.measure()
+	c.drawnStep = 0
 	c.screenRows = 0
+	c.hero = nil
+	c.parts = nil
+}
+
+// measure fits the layout to the window. The last column is left alone: a
+// terminal wraps, or holds back a wrap, once something is written there.
+func (c *Console) measure() {
+	columns, rows, ok := c.terminalSize()
+	if !ok {
+		columns = pterm.GetTerminalWidth()
+	}
+	c.columns, c.rows = columns, rows
+	if !c.widthPinned {
+		c.width = clamp(columns-1, MinWidth, MaxWidth)
+	}
+}
+
+// draw puts one part of a screen on it, and remembers how. A part made of
+// smaller ones is remembered as a whole.
+func (c *Console) draw(part func()) {
+	if c.drawing {
+		part()
+		return
+	}
+	if c.clears {
+		c.parts = append(c.parts, part)
+	}
+	c.drawing = true
+	part()
+	c.drawing = false
+}
+
+// resized reports whether the window is no longer the one the screen was drawn
+// for.
+func (c *Console) resized() bool {
+	columns, rows, ok := c.terminalSize()
+	return ok && (columns != c.columns || rows != c.rows)
+}
+
+// relayout draws the current screen again for the window as it is now. The
+// terminal may have folded its lines or scrolled them away, so the rows counted
+// so far say nothing about where anything is. Whatever a caller redraws in
+// place below the screen has to be drawn again by that caller.
+func (c *Console) relayout() {
+	parts := c.parts
+	c.Screen()
+	for _, part := range parts {
+		c.draw(part)
+	}
+}
+
+// heldScreen collects what is drawn, and still answers for the size of the
+// terminal it is meant for.
+type heldScreen struct {
+	bytes.Buffer
+	terminal interface{ Fd() uintptr }
+}
+
+func (h *heldScreen) Fd() uintptr { return h.terminal.Fd() }
+
+// relaidOut is relayout for something else that owns the terminal at the moment
+// and has to write the result itself.
+func (c *Console) relaidOut() []byte {
+	out := c.out
+	terminal, ok := out.(interface{ Fd() uintptr })
+	if !ok {
+		return nil
+	}
+	held := &heldScreen{terminal: terminal}
+	c.out = held
+	c.relayout()
+	c.out = out
+	return held.Bytes()
 }
 
 // SetClearScreens overrides the detection above. Tests use it to render the
@@ -125,10 +202,6 @@ func (c *Console) SetClearScreens(clears bool) { c.clears = clears }
 // SetAnimated overrides whether the live views redraw in place. Tests use it
 // to read what a spinner or a progress bar would have shown.
 func (c *Console) SetAnimated(animates bool) { c.animates = animates }
-
-func terminalWidth() int {
-	return clamp(pterm.GetTerminalWidth(), MinWidth, MaxWidth)
-}
 
 // Theme exposes the palette for the few callers that colour their own text.
 func (c *Console) Theme() Theme { return c.theme }
@@ -144,103 +217,108 @@ func (c *Console) SetWidth(width int) {
 	c.widthPinned = true
 }
 
-// SetStatus replaces the state the status bar reports from now on.
-func (c *Console) SetStatus(status Status) { c.status = status }
+// SetSteps names the steps the bar counts through.
+func (c *Console) SetSteps(steps ...string) { c.steps = steps }
 
-// SetDestination updates just the download folder the status bar shows.
-func (c *Console) SetDestination(destination string) { c.status.Destination = destination }
-
-// Logo keeps the product and version visible without pushing actions down.
+// Logo opens a session: the name rising out of the wave where there is room for
+// it, and one quiet line saying what is running.
 func (c *Console) Logo(version string) {
-	label := c.theme.Glow.Sprint("caxxxd")
-	if version != "" {
-		label += c.theme.Slate.Sprint("  ·  " + version)
-	}
-	c.line(" " + label)
-	c.line("")
+	// What the opening menu still needs under the wave.
+	const menuRows = 19
+	c.draw(func() {
+		if hero, ok := c.openWave(true, menuRows); ok {
+			c.hero = hero
+			c.drawWave(hero, 0, 1)
+			c.line("")
+		}
+
+		label := c.theme.Glow.Sprint("caxxxd")
+		if version != "" {
+			label += c.theme.Slate.Sprint("  ·  " + version)
+		}
+		c.line(indent(truncateVisible(label, c.width-margin)))
+		c.line("")
+	})
 }
 
-// Step prints the status bar with the step it is about to run. The bar is the
-// one solid run of International Klein Blue on the screen.
+// Step shows how far along the flow is: the steps behind are ticked, the
+// current one is lit, and the ones ahead are only outlined.
 //
 // Several questions can belong to the same step — a quality, then a container,
-// then an exact stream — and repeating an identical bar between them would be
-// a rule drawn for its own sake, so it is only drawn when it has news.
-func (c *Console) Step(number int, title string) {
-	c.status.Step = number
-	c.status.Title = title
-
-	if c.barDrawn && c.lastBar == c.status {
+// then an exact stream — so the bar is only drawn when it has news.
+func (c *Console) Step(number int) {
+	if number < 1 || number > len(c.steps) || c.drawnStep == number {
 		return
 	}
-	c.statusBar()
+	c.draw(func() { c.stepBar(number) })
 }
 
-// statusBar prints the current status without advancing the step.
-func (c *Console) statusBar() {
-	left := " ▌ "
-	if c.status.Steps > 0 {
-		left += pterm.Sprintf("%d/%d  ", c.status.Step, c.status.Steps)
-	}
-	left += strings.ToUpper(c.status.Title)
+func (c *Console) stepBar(number int) {
+	c.drawnStep = number
 
-	// Two columns of breathing room between the step and the state, plus the
-	// closing mark and the space before it.
-	const trailing = 2
-	right := c.statusRight(c.width - visibleWidth(left) - trailing - 2)
-	if right != "" {
-		right += " "
-	}
-	right += "▐"
+	const gap = 2
+	count := len(c.steps)
+	room := c.width - margin - gap*(count-1)
+	cell := max(room/count, 1)
 
-	gap := c.width - visibleWidth(left) - visibleWidth(right)
-	if gap < 0 {
-		left = truncateVisible(left, max(c.width-visibleWidth(right), 0))
-		gap = 0
+	// Every name needs its tick and its own column; without room for that the
+	// current step alone is named.
+	named := true
+	for _, step := range c.steps {
+		named = named && visibleWidth(step)+2 <= cell
 	}
 
-	c.line(c.theme.OnKlein.Sprint(left + strings.Repeat(" ", gap) + right))
+	names := make([]string, count)
+	marks := make([]string, count)
+	for index, step := range c.steps {
+		// The columns left over go to the first steps, so the bar ends on the
+		// same column as everything below it.
+		width := cell
+		if index < room-cell*count {
+			width++
+		}
+		switch {
+		case index+1 < number:
+			names[index] = c.theme.Slate.Sprint(Pad("✔ "+step, width))
+			marks[index] = c.theme.Lift.Sprint(strings.Repeat("━", width))
+		case index+1 == number:
+			names[index] = c.theme.Heading.Sprint(Pad(step, width))
+			marks[index] = c.theme.Glow.Sprint(strings.Repeat("━", width))
+		default:
+			names[index] = c.theme.Slate.Sprint(Pad(step, width))
+			marks[index] = c.theme.Line.Sprint(strings.Repeat("─", width))
+		}
+	}
+
 	c.line("")
-
-	c.lastBar = c.status
-	c.barDrawn = true
+	if named {
+		c.line(indent(strings.Join(names, strings.Repeat(" ", gap))))
+	} else {
+		position := strconv.Itoa(number) + "/" + strconv.Itoa(count)
+		c.line(indent(c.theme.Slate.Sprint(position+"  ") + c.theme.Heading.Sprint(c.steps[number-1])))
+	}
+	c.line(indent(strings.Join(marks, strings.Repeat(" ", gap))))
+	c.line("")
 }
 
-// statusRight is the live state on the right of the bar, fitted into budget.
-//
-// The tools are what a step can fail on, so they are the last thing dropped.
-// A destination that will not fit is shortened from its front: the end of a
-// path is the part that says which folder it is.
-func (c *Console) statusRight(budget int) string {
-	tools := c.status.Tools
-	destination := c.status.Destination
-	if destination != "" {
-		destination = "⬇ " + destination
-	}
+// Place names a screen that is not a step of the flow.
+func (c *Console) Place(title string) {
+	c.draw(func() {
+		c.line("")
+		c.line(indent(c.theme.Glow.Sprint("caxxxd") + c.theme.Slate.Sprint("  ›  "+title)))
+		c.line("")
+	})
+}
 
-	const separator = "  ·  "
-	switch {
-	case budget <= 0:
-		return ""
-
-	case tools == "":
-		return truncatePath(destination, budget)
-
-	case destination == "":
-		return truncateVisible(tools, budget)
-
-	case visibleWidth(tools)+len(separator)+visibleWidth(destination) <= budget:
-		return tools + separator + destination
-	}
-
-	// Both are wanted but do not fit: keep the tools whole and give whatever
-	// is left to the path, unless what is left is too little to read.
-	const minimumPath = 14
-	remaining := budget - visibleWidth(tools) - len(separator)
-	if remaining >= minimumPath {
-		return tools + separator + truncatePath(destination, remaining)
-	}
-	return truncateVisible(tools, budget)
+// Heading prints what a screen is about, with an optional quiet line under it.
+func (c *Console) Heading(title, detail string) {
+	c.draw(func() {
+		c.line(indent(c.theme.Heading.Sprint(truncateVisible(title, c.width-2*margin))))
+		if detail != "" {
+			c.Hint(detail)
+		}
+		c.line("")
+	})
 }
 
 // truncatePath shortens a path to width columns by dropping its front.
@@ -274,46 +352,70 @@ func truncatePath(path string, width int) string {
 
 // Panel draws a titled card the full width of the layout.
 func (c *Console) Panel(title string, body ...string) {
-	c.frame(title, c.theme.Klein, body)
+	c.frame(title, c.theme.Line, fixedRows(body))
 }
 
 // Success, Notice, and Alert are panels that carry the outcome of a step in
 // their colour, so a result never has to be read to be recognised.
 func (c *Console) Success(title string, body ...string) {
-	c.frame("✔ "+title, c.theme.Success, body)
+	c.frame("✔ "+title, c.theme.Success, fixedRows(body))
 }
 
 func (c *Console) Notice(title string, body ...string) {
-	c.frame("• "+title, c.theme.Warning, body)
+	c.frame("• "+title, c.theme.Warning, fixedRows(body))
 }
 
 func (c *Console) Alert(title string, body ...string) {
-	c.frame("✖ "+title, c.theme.Danger, body)
+	c.frame("✖ "+title, c.theme.Danger, fixedRows(body))
+}
+
+// PanelFields, SuccessFields, and AlertFields are the same cards for label/value
+// pairs. The pairs are fitted to the card each time it is drawn, so a wider
+// window brings back what a narrow one had no room for.
+func (c *Console) PanelFields(title string, fields []Field) {
+	c.frame(title, c.theme.Line, func() []string { return c.fieldRows(fields) })
+}
+
+func (c *Console) SuccessFields(title string, fields []Field) {
+	c.frame("✔ "+title, c.theme.Success, func() []string { return c.fieldRows(fields) })
+}
+
+func (c *Console) AlertFields(title string, fields []Field) {
+	c.frame("✖ "+title, c.theme.Danger, func() []string { return c.fieldRows(fields) })
+}
+
+// fixedRows is a card body that reads the same at any width.
+func fixedRows(rows []string) func() []string {
+	return func() []string { return rows }
 }
 
 // frame draws the card itself: a rounded border in accent, the title sitting
 // in the top edge, and the body padded one column in from each side.
-func (c *Console) frame(title string, accent pterm.RGB, body []string) {
-	inner := c.width - 4
-	rule := strings.Repeat("─", max(inner+2-visibleWidth(title)-3, 0))
+func (c *Console) frame(title string, accent pterm.RGB, body func() []string) {
+	c.draw(func() {
+		inner := c.width - 4
+		title := truncateVisible(title, inner)
+		rule := strings.Repeat("─", max(inner-visibleWidth(title), 0))
 
-	c.line(accent.Sprint("╭─ ") + c.theme.Ink.Sprint(title) + accent.Sprint(" "+rule+"╮"))
-	for _, row := range body {
-		for _, wrapped := range wrap(row, inner) {
-			padding := strings.Repeat(" ", max(inner-visibleWidth(wrapped), 0))
-			c.line(accent.Sprint("│") + " " + wrapped + padding + " " + accent.Sprint("│"))
+		c.line(accent.Sprint("╭ ") + c.theme.Heading.Sprint(title) + accent.Sprint(" "+rule+"╮"))
+		for _, row := range body() {
+			for _, wrapped := range wrap(row, inner) {
+				padding := strings.Repeat(" ", max(inner-visibleWidth(wrapped), 0))
+				c.line(accent.Sprint("│") + " " + wrapped + padding + " " + accent.Sprint("│"))
+			}
 		}
-	}
-	c.line(accent.Sprint("╰" + strings.Repeat("─", inner+2) + "╯"))
-	c.line("")
+		c.line(accent.Sprint("╰" + strings.Repeat("─", inner+2) + "╯"))
+		c.line("")
+	})
 }
 
-// Fields renders label/value pairs as panel body lines with aligned values.
+// fieldRows renders label/value pairs as panel body lines with aligned values.
 //
 // A value that will not fit is shortened here rather than wrapped, so the
 // column stays a column. Paths lose their front, because the end of a path is
-// the part that says which file it is.
-func (c *Console) Fields(fields []Field) []string {
+// the part that says which file it is. A slash alone does not make a path:
+// titles have them too.
+func (c *Console) fieldRows(fields []Field) []string {
 	label := 0
 	for _, field := range fields {
 		label = max(label, visibleWidth(field.Label))
@@ -324,61 +426,96 @@ func (c *Console) Fields(fields []Field) []string {
 
 	lines := make([]string, 0, len(fields))
 	for _, field := range fields {
-		value := field.Value
-		if visibleWidth(value) > room {
-			if strings.Contains(value, "/") {
-				value = truncatePath(value, room)
-			} else {
-				value = truncateVisible(value, room)
-			}
+		var values []string
+		switch value := field.Value; {
+		case field.Whole:
+			values = wrap(value, room)
+		case strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/"):
+			values = []string{truncatePath(value, room)}
+		default:
+			values = []string{truncateVisible(value, room)}
 		}
 
-		padded := field.Label + strings.Repeat(" ", label-visibleWidth(field.Label))
-		lines = append(lines, c.theme.Mist.Sprint(padded)+strings.Repeat(" ", gutter)+c.theme.Ink.Sprint(value))
+		name := field.Label
+		for _, value := range values {
+			padded := name + strings.Repeat(" ", label-visibleWidth(name))
+			lines = append(lines, c.theme.Slate.Sprint(padded)+strings.Repeat(" ", gutter)+c.theme.Ink.Sprint(value))
+			name = ""
+		}
 	}
 	return lines
 }
 
-// Bullets renders a list through pterm's bullet list printer.
+// Bullets prints a list. It holds messages of other tools among other things,
+// and the reason they give is as often as not at the end.
 func (c *Console) Bullets(items []string) {
 	if len(items) == 0 {
 		return
 	}
-
-	entries := make([]pterm.BulletListItem, 0, len(items))
-	for _, item := range items {
-		entries = append(entries, pterm.BulletListItem{
-			Level:       1,
-			Text:        c.theme.Slate.Sprint(truncateVisible(item, c.width-4)),
-			TextStyle:   pterm.NewStyle(),
-			Bullet:      c.theme.Lift.Sprint("·"),
-			BulletStyle: pterm.NewStyle(),
-		})
-	}
-
-	_ = pterm.DefaultBulletList.WithWriter(c.out).WithItems(entries).Render()
-	c.line("")
+	c.draw(func() {
+		for _, item := range items {
+			mark := c.theme.Lift.Sprint("·")
+			for _, row := range wrap(item, c.width-2*margin-2) {
+				c.line(indent(mark + " " + c.theme.Slate.Sprint(row)))
+				mark = " "
+			}
+		}
+		c.line("")
+	})
 }
 
 // Text prints a plain paragraph in the body colour.
 func (c *Console) Text(text string) {
-	for _, row := range wrap(c.theme.Ink.Sprint(text), c.width-2) {
-		c.line(" " + row)
-	}
+	c.draw(func() {
+		for _, row := range wrap(text, c.width-2*margin) {
+			c.line(indent(c.theme.Ink.Sprint(row)))
+		}
+	})
 }
 
 // Hint prints a quiet aside: something worth knowing, never a decision.
 func (c *Console) Hint(text string) {
-	c.line(" " + c.theme.Slate.Sprint(truncateVisible(text, c.width-2)))
+	c.draw(func() {
+		for _, row := range wrap(text, c.width-2*margin) {
+			c.line(indent(c.theme.Slate.Sprint(row)))
+		}
+	})
 }
 
 // Accent prints a line in the accent colour, used for step-level headings.
 func (c *Console) Accent(text string) {
-	c.line(" " + c.theme.Glow.Sprint(text))
+	c.draw(func() {
+		c.line(indent(c.theme.Glow.Sprint(truncateVisible(text, c.width-2*margin))))
+	})
 }
 
 // Blank prints one empty line.
-func (c *Console) Blank() { c.line("") }
+func (c *Console) Blank() { c.draw(func() { c.line("") }) }
+
+// keys prints the keys that work right now, the key itself brighter than what
+// it does.
+func (c *Console) keys(pairs ...string) string {
+	parts := make([]string, 0, len(pairs)/2)
+	for index := 0; index+1 < len(pairs); index += 2 {
+		parts = append(parts, c.theme.Mist.Sprint(pairs[index])+" "+c.theme.Slate.Sprint(pairs[index+1]))
+	}
+	return strings.Join(parts, "   ")
+}
+
+// keyLines is keys over as many lines as it takes to keep each within width.
+func (c *Console) keyLines(width int, pairs ...string) []string {
+	var lines []string
+	start := 0
+	for end := 2; end <= len(pairs); end += 2 {
+		if end-start > 2 && visibleWidth(c.keys(pairs[start:end]...)) > width {
+			lines = append(lines, c.keys(pairs[start:end-2]...))
+			start = end - 2
+		}
+	}
+	return append(lines, c.keys(pairs[start:]...))
+}
+
+func indent(text string) string { return strings.Repeat(" ", margin) + text }
 
 func (c *Console) line(text string) {
 	_, _ = io.WriteString(c.out, text+c.newline())
@@ -404,14 +541,25 @@ func (c *Console) setRaw(raw bool) { c.raw = raw }
 // behind. Whoever opens a rewritten line owes it a newline before printing
 // anything else.
 func (c *Console) rewrite(text string) {
-	padding := max(c.width-visibleWidth(text)-1, 0)
-	_, _ = io.WriteString(c.out, "\r"+text+strings.Repeat(" ", padding))
+	width := c.lineWidth()
+	text = truncateVisible(text, width)
+	_, _ = io.WriteString(c.out, "\r"+text+strings.Repeat(" ", max(width-visibleWidth(text), 0)))
 }
 
 // clearLine erases the line the cursor sits on and returns to its start, so a
 // transient line can be replaced by something permanent.
 func (c *Console) clearLine() {
-	_, _ = io.WriteString(c.out, "\r"+strings.Repeat(" ", c.width)+"\r")
+	_, _ = io.WriteString(c.out, "\r"+strings.Repeat(" ", c.lineWidth())+"\r")
+}
+
+// lineWidth is what fits on one row of the window as it is now. The screen may
+// still be laid out for a wider one, and a transient line that wrapped would
+// leave a copy of itself behind on every redraw.
+func (c *Console) lineWidth() int {
+	if columns, _, ok := c.terminalSize(); ok {
+		return min(c.width, columns-1)
+	}
+	return c.width
 }
 
 // hideCursor and showCursor bracket a line that redraws itself. Without them
@@ -470,38 +618,54 @@ func truncateVisible(text string, width int) string {
 	return builder.String()
 }
 
-// wrap breaks styled text into lines of at most width columns, splitting on
-// spaces. A single word longer than the line is truncated rather than broken,
-// because the things that reach this are titles and paths — and a line wider
-// than the panel would push its border off the edge.
+// wrap breaks text into lines of at most width columns, splitting on spaces. A
+// single word longer than the line, which is a path more often than not, goes
+// on in the next one: whatever is wrapped is there to be read in full. Colour
+// goes on afterwards, line by line, because a style that ends on another line
+// is counted as text.
 func wrap(text string, width int) []string {
 	if width <= 0 || visibleWidth(text) <= width {
 		return []string{text}
 	}
 
-	words := strings.Split(text, " ")
 	lines := make([]string, 0, 2)
 	current := ""
-	for _, word := range words {
+	for _, word := range strings.Split(text, " ") {
 		candidate := word
 		if current != "" {
 			candidate = current + " " + word
 		}
-		if visibleWidth(candidate) > width {
-			if current == "" {
-				lines = append(lines, truncateVisible(word, width))
-				continue
-			}
-			lines = append(lines, current)
-			current = truncateVisible(word, width)
+		if visibleWidth(candidate) <= width {
+			current = candidate
 			continue
 		}
-		current = candidate
+		if current != "" {
+			lines = append(lines, current)
+		}
+		for visibleWidth(word) > width {
+			var row string
+			row, word = breakWord(word, width)
+			lines = append(lines, row)
+		}
+		current = word
 	}
 	if current != "" {
-		lines = append(lines, truncateVisible(current, width))
+		lines = append(lines, current)
 	}
 	return lines
+}
+
+// breakWord cuts a word after width columns and returns both parts. The first
+// one holds a character at least, however narrow the line.
+func breakWord(word string, width int) (string, string) {
+	used := 0
+	for index, character := range word {
+		used += runewidth.RuneWidth(character)
+		if used > width && index > 0 {
+			return word[:index], word[index:]
+		}
+	}
+	return word, ""
 }
 
 func clamp(value, low, high int) int {

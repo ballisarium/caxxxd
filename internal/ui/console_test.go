@@ -69,103 +69,59 @@ func TestConsoleWidthIsClamped(t *testing.T) {
 	}
 }
 
-func TestStatusBarShowsTheStepAndTheState(t *testing.T) {
+func TestTheStepBarShowsWhatIsDoneAndWhatIsAhead(t *testing.T) {
 	console, output := newTestConsole(t)
-	console.SetStatus(Status{
-		Version:     "1.0.0",
-		Steps:       5,
-		Tools:       "yt-dlp ✔  ffmpeg ✔",
-		Destination: "~/Downloads/caxxxd",
-	})
+	console.SetSteps("Link", "Media", "Format", "Review", "Download")
 
-	console.Step(2, "Media")
+	console.Step(2)
 
-	bar := firstLine(output.String())
-	for _, fragment := range []string{"2/5", "MEDIA", "yt-dlp ✔", "~/Downloads/caxxxd"} {
-		if !strings.Contains(bar, fragment) {
-			t.Fatalf("status bar = %q, want it to mention %q", bar, fragment)
+	for _, fragment := range []string{"✔ Link", "Media", "Format", "Review", "Download", "━", "─"} {
+		if !strings.Contains(output.String(), fragment) {
+			t.Fatalf("the step bar does not mention %q:\n%s", fragment, output.String())
 		}
 	}
-	if visibleWidth(bar) != console.Width() {
-		t.Fatalf("status bar is %d columns wide, want %d", visibleWidth(bar), console.Width())
+	if strings.Contains(output.String(), "✔ Media") {
+		t.Fatalf("the current step is shown as finished:\n%s", output.String())
 	}
 }
 
-func TestStatusBarKeepsTheToolsWhenThePathIsLong(t *testing.T) {
-	console, output := newTestConsole(t)
-	console.SetStatus(Status{
-		Steps:       5,
-		Tools:       "yt-dlp ✔  ffmpeg ✔",
-		Destination: "/Volumes/An Extremely Long Drive Name/media/incoming/video/downloads",
-	})
-
-	console.Step(1, "Link")
-
-	bar := firstLine(output.String())
-	if !strings.Contains(bar, "yt-dlp ✔") {
-		t.Fatalf("the tools were dropped to fit a path: %q", bar)
-	}
-	if !strings.Contains(bar, "downloads") {
-		t.Fatalf("the end of the path was lost: %q", bar)
-	}
-	if visibleWidth(bar) != console.Width() {
-		t.Fatalf("status bar is %d columns wide, want %d", visibleWidth(bar), console.Width())
-	}
-}
-
-func TestStatusBarSurvivesANarrowTerminal(t *testing.T) {
+func TestTheStepBarSurvivesANarrowTerminal(t *testing.T) {
 	console, output := newTestConsole(t)
 	console.SetWidth(MinWidth)
-	console.SetStatus(Status{
-		Steps:       5,
-		Tools:       "yt-dlp ✔  ffmpeg ✔",
-		Destination: "/Volumes/Long/media/incoming/downloads",
-	})
+	console.SetSteps("Link", "Media", "Format", "Review", "Download")
 
-	console.Step(3, "Format")
+	console.Step(3)
 
-	bar := firstLine(output.String())
-	if !strings.Contains(bar, "3/5") {
-		t.Fatalf("the step itself must always survive: %q", bar)
+	if !strings.Contains(output.String(), "3/5  Format") {
+		t.Fatalf("the step itself must always survive:\n%s", output.String())
 	}
-	if visibleWidth(bar) > console.Width() {
-		t.Fatalf("status bar is %d columns wide, want at most %d", visibleWidth(bar), console.Width())
+	for _, line := range strings.Split(output.String(), "\n") {
+		if visibleWidth(line) > console.Width() {
+			t.Fatalf("a line is %d columns wide, want at most %d: %q", visibleWidth(line), console.Width(), line)
+		}
 	}
 }
 
-func TestStatusBarIsNotRedrawnForTheSameStep(t *testing.T) {
+func TestTheStepBarIsNotRedrawnForTheSameStep(t *testing.T) {
 	console, output := newTestConsole(t)
-	console.SetStatus(Status{Steps: 5, Destination: "~/Downloads"})
+	console.SetSteps("Link", "Media", "Format")
 
-	console.Step(3, "Format")
-	console.Step(3, "Format")
+	console.Step(3)
+	console.Step(3)
 
-	if count := strings.Count(output.String(), "3/5"); count != 1 {
+	if count := strings.Count(output.String(), "✔ Link"); count != 1 {
 		t.Fatalf("the bar was drawn %d times for one step, want 1", count)
-	}
-}
-
-func TestStatusBarRedrawsWhenTheDestinationChanges(t *testing.T) {
-	console, output := newTestConsole(t)
-	console.SetStatus(Status{Steps: 5, Destination: "~/Downloads"})
-
-	console.Step(4, "Review")
-	console.SetDestination("~/Movies")
-	console.Step(4, "Review")
-
-	if !strings.Contains(output.String(), "~/Movies") {
-		t.Fatalf("a changed destination never reached the bar:\n%s", output.String())
 	}
 }
 
 func TestPanelsKeepTheirBorderWhateverIsInThem(t *testing.T) {
 	console, output := newTestConsole(t)
 
-	console.Panel("Ready to download", console.Fields([]Field{
+	console.PanelFields(strings.Repeat("Ready to download ", 8), []Field{
 		{Label: "Title", Value: strings.Repeat("a very long title ", 12)},
 		{Label: "Destination", Value: "/Volumes/" + strings.Repeat("deep/", 30) + "downloads"},
 		{Label: "Mode", Value: "Video"},
-	})...)
+	})
 
 	for _, line := range strings.Split(strings.TrimRight(output.String(), "\n"), "\n") {
 		if line == "" {
@@ -180,7 +136,7 @@ func TestPanelsKeepTheirBorderWhateverIsInThem(t *testing.T) {
 func TestFieldsAlignTheirValues(t *testing.T) {
 	console, _ := newTestConsole(t)
 
-	lines := console.Fields([]Field{
+	lines := console.fieldRows([]Field{
 		{Label: "Title", Value: "Example"},
 		{Label: "Destination", Value: "~/Downloads"},
 	})
@@ -195,7 +151,7 @@ func TestFieldsAlignTheirValues(t *testing.T) {
 func TestFieldsShortenPathsFromTheFront(t *testing.T) {
 	console, _ := newTestConsole(t)
 
-	lines := console.Fields([]Field{
+	lines := console.fieldRows([]Field{
 		{Label: "Folder", Value: "/Volumes/" + strings.Repeat("deep/", 30) + "downloads"},
 	})
 
@@ -204,6 +160,29 @@ func TestFieldsShortenPathsFromTheFront(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], "…") {
 		t.Fatalf("a shortened path should say so: %q", lines[0])
+	}
+}
+
+func TestACommandToRunIsNeverCut(t *testing.T) {
+	console, output := newTestConsole(t)
+	console.SetWidth(MinWidth)
+
+	const path = "/opt/homebrew/Cellar/yt-dlp/2026.12.12/libexec/bin/yt-dlp"
+	console.AlertFields("caxxxd cannot run without them", []Field{
+		{Label: "yt-dlp", Value: "found at " + path + ", but it would not run", Whole: true},
+		{Label: "Install with", Value: "brew install yt-dlp ffmpeg", Whole: true},
+	})
+
+	card := strings.Join(strings.Fields(strings.ReplaceAll(output.String(), "│", " ")), "")
+	for _, whole := range []string{"foundat" + path + ",butitwouldnotrun", "brewinstallyt-dlpffmpeg"} {
+		if !strings.Contains(card, whole) {
+			t.Fatalf("the card lost a part of %q:\n%s", whole, output.String())
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(output.String()), "\n") {
+		if visibleWidth(line) != console.Width() {
+			t.Fatalf("a line of the card is %d columns wide, want %d:\n%s", visibleWidth(line), console.Width(), output.String())
+		}
 	}
 }
 
@@ -256,14 +235,37 @@ func TestWrapNeverExceedsTheLineItIsGiven(t *testing.T) {
 		strings.Repeat("word ", 40),
 		strings.Repeat("x", 200),
 		"label   " + strings.Repeat("y", 120),
+		"at /Volumes/External/" + strings.Repeat("Записи/録画/", 9) + "clip.mp4, not found",
 	}
 
 	for _, text := range tests {
-		for _, line := range wrap(text, 30) {
+		lines := wrap(text, 30)
+		for _, line := range lines {
 			if visibleWidth(line) > 30 {
 				t.Fatalf("wrap produced a %d column line from %q", visibleWidth(line), text)
 			}
 		}
+		unspaced := strings.NewReplacer(" ", "")
+		if got, want := unspaced.Replace(strings.Join(lines, "")), unspaced.Replace(text); got != want {
+			t.Fatalf("wrap turned %q into %q", want, got)
+		}
+	}
+}
+
+func TestNothingThatExplainsIsCutShort(t *testing.T) {
+	console, output := newTestConsole(t)
+	console.SetWidth(MinWidth)
+	const path = "/Volumes/External/Projects/Recordings/December/FinalVideos"
+
+	console.Text("Saved to " + path)
+	console.Hint("Completed in " + path)
+	console.Bullets([]string{"ERROR: could not write to " + path})
+	for _, line := range console.menuDescription(MenuItem{Label: "Download folder", Detail: path}, 15, MinWidth) {
+		console.line(line)
+	}
+
+	if found := strings.Count(strings.Join(strings.Fields(output.String()), ""), path); found != 4 {
+		t.Fatalf("the path is there in full %d times, want 4:\n%s", found, output.String())
 	}
 }
 
@@ -396,17 +398,17 @@ func TestScreenLeavesAPlainStreamAlone(t *testing.T) {
 	}
 }
 
-func TestANewScreenRedrawsTheStatusBar(t *testing.T) {
+func TestANewScreenRedrawsTheStepBar(t *testing.T) {
 	console, output := newTestConsole(t)
-	console.SetStatus(Status{Steps: 5, Destination: "~/Downloads"})
+	console.SetSteps("Link", "Media", "Format")
 
-	console.Step(3, "Format")
+	console.Step(3)
 	console.Screen()
-	console.Step(3, "Format")
+	console.Step(3)
 
 	// Within one screen an unchanged bar is not repeated; across a wipe it has
 	// to come back, because nothing survives the wipe.
-	if count := strings.Count(output.String(), "3/5"); count != 2 {
+	if count := strings.Count(output.String(), "✔ Link"); count != 2 {
 		t.Fatalf("the bar was drawn %d times across two screens, want 2", count)
 	}
 }

@@ -70,8 +70,11 @@ func (s *Spinner) draw(frame int) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	if s.console.resized() {
+		s.console.relayout()
+	}
 	glyph := s.console.theme.Glow.Sprint(spinnerFrames[frame%len(spinnerFrames)])
-	s.console.rewrite(" " + glyph + " " + s.console.theme.Ink.Sprint(s.text))
+	s.console.rewrite(indent(glyph + " " + s.console.theme.Ink.Sprint(s.text)))
 }
 
 // Update replaces the message next to the spinner.
@@ -84,15 +87,21 @@ func (s *Spinner) Update(text string) {
 // Done stops the spinner and reports the step as finished.
 func (s *Spinner) Done(text string) {
 	s.Stop()
-	s.console.line(" " + s.console.theme.Success.Sprint("✔ ") + s.console.theme.Ink.Sprint(text))
-	s.console.line("")
+	s.resolve(s.console.theme.Success.Sprint("✔ "), text)
 }
 
 // Fail stops the spinner and reports the step as failed.
 func (s *Spinner) Fail(text string) {
 	s.Stop()
-	s.console.line(" " + s.console.theme.Danger.Sprint("✖ ") + s.console.theme.Ink.Sprint(text))
-	s.console.line("")
+	s.resolve(s.console.theme.Danger.Sprint("✖ "), text)
+}
+
+func (s *Spinner) resolve(mark, text string) {
+	c := s.console
+	c.draw(func() {
+		c.line(indent(mark + c.theme.Ink.Sprint(truncateVisible(text, c.width-2*margin-2))))
+		c.line("")
+	})
 }
 
 // Stop erases the spinner without saying anything about the outcome. It waits
@@ -115,8 +124,13 @@ func (s *Spinner) Stop() {
 // begins to wonder whether anything is still happening.
 const patienceDelay = 2 * time.Second
 
-// barCells is how many columns the bar itself occupies.
-const barCells = 24
+// The bar gives up its own columns first in a narrow window: the numbers next
+// to it say more. barFrame is what the rest of the line needs.
+const (
+	barCells    = 24
+	barMinCells = 8
+	barFrame    = 56
+)
 
 // Sample is one refresh of the download view.
 type Sample struct {
@@ -128,8 +142,10 @@ type Sample struct {
 	Detail string
 }
 
-// Progress is the download's single line: a Klein bar once a total size is
-// known, a spinner until then, and the numbers next to either.
+// Progress is the download view. With room on screen it is the wave, lit as far
+// as the file has arrived, over a line of numbers. Otherwise it is that single
+// line: a bar once a total size is known, a spinner until then, and the numbers
+// next to either.
 //
 // It repaints on a timer as well as on new samples. yt-dlp goes quiet for as
 // long as ffmpeg takes to merge a file, and a line that only moves when a
@@ -138,12 +154,14 @@ type Sample struct {
 // the spinner never leaves an older version of itself on screen.
 type Progress struct {
 	console *Console
+	wave    *wave
+	opened  time.Time
+	lit     float64
 
 	mutex  sync.Mutex
 	sample Sample
 	shown  bool
 	since  time.Time
-	frame  int
 
 	stop    chan struct{}
 	stopped chan struct{}
@@ -153,6 +171,7 @@ type Progress struct {
 func (c *Console) Progress() *Progress {
 	progress := &Progress{
 		console: c,
+		opened:  time.Now(),
 		since:   time.Now(),
 		stop:    make(chan struct{}),
 		stopped: make(chan struct{}),
@@ -164,24 +183,43 @@ func (c *Console) Progress() *Progress {
 	}
 
 	c.hideCursor()
+	progress.openWave()
 	go progress.animate()
 	return progress
+}
+
+// openWave takes the wave if the window has room for it under the screen.
+func (p *Progress) openWave() {
+	band, ok := p.console.openWave(false, 3)
+	p.wave = band
+	if ok {
+		p.console.line("")
+	}
 }
 
 func (p *Progress) animate() {
 	defer close(p.stopped)
 
-	ticker := time.NewTicker(spinnerDelay)
-	defer ticker.Stop()
-
 	for {
 		select {
 		case <-p.stop:
 			return
-		case <-ticker.C:
-			p.draw(true)
+		case <-time.After(p.delay()):
+			p.draw()
 		}
 	}
+}
+
+// delay is how long the current frame stays. It is asked for every time, since
+// the wave comes and goes with the size of the window.
+func (p *Progress) delay() time.Duration {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	if p.wave != nil {
+		return waveDelay
+	}
+	return spinnerDelay
 }
 
 // Show reports the latest sample and redraws immediately, rather than leaving
@@ -195,7 +233,7 @@ func (p *Progress) Show(sample Sample) {
 	p.shown = true
 	p.mutex.Unlock()
 
-	p.draw(false)
+	p.draw()
 }
 
 // Stop clears the line and waits for the animation to end, so on return the
@@ -213,21 +251,42 @@ func (p *Progress) Stop() {
 	p.console.showCursor()
 }
 
-func (p *Progress) draw(animating bool) {
+func (p *Progress) draw() {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
 	if !p.shown || !p.console.animates {
 		return
 	}
-	if animating {
-		p.frame++
+	if p.console.resized() {
+		p.console.relayout()
+		p.openWave()
+	}
+	if p.wave != nil {
+		p.console.drawWave(p.wave, time.Since(p.opened).Seconds(), p.advance())
 	}
 	p.console.rewrite(p.render())
 }
 
+// advance moves the lit edge toward the latest sample. Samples arrive a few
+// times a second, and jumping between them would look like stuttering. Work
+// with no measure of its own, such as merging, lights the whole wave.
+func (p *Progress) advance() float64 {
+	target := 1.0
+	if p.sample.Known {
+		target = p.sample.Fraction
+	}
+	if target < p.lit {
+		// A second stream starts over rather than draining the first.
+		p.lit = target
+	}
+	p.lit += (target - p.lit) * 0.25
+	return p.lit
+}
+
 // render is the whole line: the bar or a spinner, then what it is doing.
 func (p *Progress) render() string {
+	theme := p.console.theme
 	detail := p.sample.Detail
 	if waited := time.Since(p.since); waited >= patienceDelay {
 		// Nothing has changed for a while. Saying how long makes a slow merge
@@ -235,33 +294,41 @@ func (p *Progress) render() string {
 		detail += "  ·  " + FormatETA(int64(waited.Seconds()))
 	}
 
-	if !p.sample.Known {
-		glyph := p.console.theme.Glow.Sprint(spinnerFrames[p.frame%len(spinnerFrames)])
-		return " " + glyph + "  " + p.console.theme.Ink.Sprint(truncateVisible(detail, p.console.width-5))
+	lead := ""
+	switch {
+	case !p.sample.Known:
+		frame := int(time.Since(p.opened) / spinnerDelay)
+		lead = theme.Glow.Sprint(spinnerFrames[frame%len(spinnerFrames)])
+	default:
+		percent := strconv.Itoa(clamp(int(p.sample.Fraction*100+0.5), 0, 100)) + "%"
+		lead = theme.Heading.Sprint(Pad(percent, 4))
+		if p.wave == nil {
+			lead = p.bar() + "  " + lead
+		}
 	}
 
-	percent := strconv.Itoa(clamp(int(p.sample.Fraction*100+0.5), 0, 100)) + "%"
-	room := p.console.width - barCells - visibleWidth(percent) - 7
-
-	return " " + p.bar() + "  " +
-		p.console.theme.Glow.Sprint(padLeft(percent, 4)) + "  " +
-		p.console.theme.Ink.Sprint(truncateVisible(detail, room))
+	room := p.console.width - 2*margin - visibleWidth(lead) - 2
+	return indent(lead + "  " + p.numbers(truncateVisible(detail, room)))
 }
 
-// bar draws the filled part in Klein, with a brighter cell at its head so the
-// edge of the progress stays visible against the dark fill.
-func (p *Progress) bar() string {
-	filled := clamp(int(p.sample.Fraction*barCells+0.5), 0, barCells)
-
-	switch filled {
-	case 0:
-		return p.console.theme.Slate.Sprint(strings.Repeat("░", barCells))
-	case barCells:
-		return p.console.theme.Klein.Sprint(strings.Repeat("█", barCells-1)) +
-			p.console.theme.Glow.Sprint("█")
-	default:
-		return p.console.theme.Klein.Sprint(strings.Repeat("█", filled-1)) +
-			p.console.theme.Glow.Sprint("█") +
-			p.console.theme.Slate.Sprint(strings.Repeat("░", barCells-filled))
+// numbers sets the figures apart from the marks between them.
+func (p *Progress) numbers(detail string) string {
+	parts := strings.Split(detail, " | ")
+	for index := range parts {
+		parts[index] = p.console.theme.Ink.Sprint(parts[index])
 	}
+	return strings.Join(parts, p.console.theme.Slate.Sprint(" · "))
+}
+
+// bar draws the filled part with a brighter cell at its head, so the edge of
+// the progress stays visible. The two halves use different strokes as well as
+// different colours, so it still reads without any.
+func (p *Progress) bar() string {
+	cells := clamp(p.console.width-barFrame, barMinCells, barCells)
+	filled := clamp(int(p.sample.Fraction*float64(cells)+0.5), 0, cells)
+	head := min(filled, 1)
+
+	return p.console.theme.Lift.Sprint(strings.Repeat("━", filled-head)) +
+		p.console.theme.Mist.Sprint(strings.Repeat("━", head)) +
+		p.console.theme.Line.Sprint(strings.Repeat("─", cells-filled))
 }

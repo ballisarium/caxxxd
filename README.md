@@ -30,18 +30,21 @@ manual installations also need `yt-dlp`, `ffmpeg`, and `ffprobe` on `PATH`.
 
 ## use it
 
-choose **Media URL** or **Web page · beta** in the opening menu. **Supported
-sources** explains the available sources. after selecting media, choose the
-whole item or a clip, pick video, audio, or subtitles, then review and download.
-the destination folder is remembered. passing a URL on the command line goes
+paste a link into the opening menu, or choose **Media URL** or **Web page ·
+beta** there. **Supported sources** explains the available sources. after
+selecting media, choose the whole item or a clip, pick video, audio, or
+subtitles, then review and download. the bar at the top shows which step you
+are on. **Download folder** and **Browser cookies** in the opening menu show the
+current settings and are remembered. passing a URL on the command line goes
 straight to the media URL prompt.
 
 use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits.
 Esc cancels a URL, folder, browser port, or clip edit without applying it.
 an empty media URL also returns to the opening menu. long lists support
-typing to filter and Ctrl+U to clear the filter. the menu shows your position
-and scrolls to fit the window. when a row is shortened, its selected description
-appears below the list. the interface supports terminals from 40 columns wide.
+typing to filter and Ctrl+U to clear the filter. a list that does not fit the
+window scrolls and shows your position. when a row is shortened, its selected
+description appears below the list. the interface supports terminals from 40
+columns wide; the animated wave needs 65 and is left out of smaller windows.
 after a successful download, **Open file** launches the default app and
 **Reveal in Finder** shows the saved file.
 
@@ -169,6 +172,8 @@ a range supplied with `--section` stays fixed for that run. clips use stream
 copy, so cuts can land near keyframes rather than at an exact frame.
 
 ### browser cookies
+
+choose **Browser cookies** in the opening menu, or start there:
 
 ```bash
 caxxxd --cookies

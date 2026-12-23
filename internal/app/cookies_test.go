@@ -71,3 +71,19 @@ func TestCancelingCookieConfigurationPreservesTheCurrentBrowser(t *testing.T) {
 		t.Fatal("canceling cookie configuration changed the remembered browser")
 	}
 }
+
+func TestTheOpeningMenuRemembersItsSettings(t *testing.T) {
+	folder := t.TempDir()
+	prompter := script(pick("Browser cookies"), pick("firefox"), pick("Download folder"), text(folder), pick("Quit"))
+	prompter.autoSource = false
+	session := newSession(t, prompter).run()
+
+	session.requireScripted()
+	stored, err := session.store.Load()
+	if session.err != nil || err != nil {
+		t.Fatalf("Run() = %v, Load() = %v", session.err, err)
+	}
+	if stored.CookieBrowser != "firefox" || stored.OutputDir != folder {
+		t.Fatalf("stored browser %q and folder %q", stored.CookieBrowser, stored.OutputDir)
+	}
+}

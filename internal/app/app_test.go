@@ -12,22 +12,13 @@ import (
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
-func TestSessionOpensWithTheLogoAndAStatusBar(t *testing.T) {
+func TestSessionOpensWithTheLogoAndItsTools(t *testing.T) {
 	session := newSession(t, script()).run()
 
 	if session.err != nil {
 		t.Fatalf("Run() = %v, want nil", session.err)
 	}
-	// The destination is a temporary path here, so the bar is entitled to
-	// shorten it; what it may never do is drop it altogether.
-	session.requireDrawn(
-		"caxxxd",
-		"caxxxd  ·  test",
-		"1/5  START",
-		"yt-dlp ✔",
-		"ffmpeg ✔",
-		"/downloads",
-	)
+	session.requireDrawn("caxxxd  ·  test  ·  yt-dlp ✔  ffmpeg ✔")
 }
 
 func TestSessionEndsCleanlyWhenTheUserLeaves(t *testing.T) {
@@ -132,7 +123,7 @@ func TestEmptyLinkReturnsToTheOpeningMenu(t *testing.T) {
 	prompter.autoSource = false
 	session := newSession(t, prompter).run()
 	session.requireScripted()
-	if len(prompter.menusFor("Download from")) != 2 {
+	if len(prompter.menusFor(sourceQuestion)) != 2 {
 		t.Fatal("an empty URL did not return to the opening menu")
 	}
 }
@@ -145,8 +136,7 @@ func TestMediaCardShowsWhatWasFound(t *testing.T) {
 		"Example Channel",
 		"YouTube",
 		"2:05",
-		"with picture",
-		"audio only",
+		"up to 1080p",
 	)
 }
 

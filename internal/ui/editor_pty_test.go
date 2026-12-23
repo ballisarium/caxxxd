@@ -5,8 +5,10 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +26,8 @@ type editorRun struct {
 	t      *testing.T
 	master *os.File
 	result chan lineResult
+	// read is closed once everything drawn has been collected.
+	read chan struct{}
 
 	mutex sync.Mutex
 	drawn strings.Builder
@@ -62,11 +66,12 @@ func startTerminalPrompt(t *testing.T, prompt func(*Console, *os.File) (string, 
 		t.Fatal(err)
 	}
 
-	run := &editorRun{t: t, master: master, result: make(chan lineResult, 1)}
+	run := &editorRun{t: t, master: master, result: make(chan lineResult, 1), read: make(chan struct{})}
 
 	// The pty has a finite buffer, so what the editor draws has to be read as
 	// it is written or the editor would block against a full pipe.
 	go func() {
+		defer close(run.read)
 		buffer := make([]byte, 4096)
 		for {
 			read, err := master.Read(buffer)
@@ -121,13 +126,60 @@ func (r *editorRun) send(keys string) {
 	}
 }
 
-// finish presses Enter and reports what ReadLine returned.
+// resize changes the window, and waits for the screen to be drawn again.
+func (r *editorRun) resize(rows, columns uint16) {
+	r.t.Helper()
+	screens := strings.Count(r.output(), "\x1b[2J")
+	if err := pty.Setsize(r.master, &pty.Winsize{Rows: rows, Cols: columns}); err != nil {
+		r.t.Fatalf("resize the terminal: %v", err)
+	}
+	// The kernel signals the window's own programs, and to it the test is not
+	// one of them.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		r.t.Fatalf("signal the new size: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if strings.Count(r.output(), "\x1b[2J") > screens {
+			return
+		}
+	}
+	r.t.Fatalf("the screen was not drawn again for its new size, it drew:\n%q", r.output())
+}
+
+// requireFits checks the last screen: what it says, and that no line of it is
+// too wide for the window.
+func (r *editorRun) requireFits(columns int, fragments ...string) {
+	r.t.Helper()
+	output := r.output()
+	screen := output[strings.LastIndex(output, "\x1b[2J"):]
+	for _, fragment := range fragments {
+		if !strings.Contains(screen, fragment) {
+			r.t.Fatalf("the resized screen lost %q:\n%q", fragment, screen)
+		}
+	}
+	for _, line := range strings.FieldsFunc(screen, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		if width := visibleWidth(controlCodes.ReplaceAllString(line, "")); width >= columns {
+			r.t.Fatalf("a line is %d columns wide in a window of %d: %q", width, columns, line)
+		}
+	}
+}
+
+// controlCodes are the sequences that move or clear rather than colour.
+var controlCodes = regexp.MustCompile("\x1b\\[[?0-9;]*[A-Za-ln-z]")
+
+// finish presses Enter and reports what ReadLine returned, once everything it
+// drew can be looked at.
 func (r *editorRun) finish() (string, error) {
 	r.t.Helper()
 	r.send("\r")
 
 	select {
 	case result := <-r.result:
+		select {
+		case <-r.read:
+		case <-time.After(5 * time.Second):
+			r.t.Fatal("the terminal never closed")
+		}
 		if !result.restored {
 			r.t.Fatal("prompt did not restore terminal settings")
 		}
@@ -151,6 +203,34 @@ func TestTypedTextIsReturned(t *testing.T) {
 	}
 	if line != "https://example.test/clip" {
 		t.Fatalf("ReadLine() = %q", line)
+	}
+}
+
+func TestTheScreenAboveATypedLineFollowsTheWindow(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		if err := pty.Setsize(in, &pty.Winsize{Rows: 24, Cols: 45}); err != nil {
+			return "", err
+		}
+		console.SetSteps("Link", "Media", "Format", "Review", "Download")
+		console.Screen()
+		console.Step(1)
+		console.Heading("Paste a media URL", "One item per link")
+		return console.ReadLine(in, "❯ ", "https://example.test/")
+	})
+	run.waitFor("https://example.test/")
+	run.send("clip")
+	run.waitFor("clip")
+
+	run.resize(24, 100)
+	run.send("-one")
+	line, err := run.finish()
+	if err != nil || line != "https://example.test/clip-one" {
+		t.Fatalf("ReadLine() = (%q, %v), want what was typed before and after the resize", line, err)
+	}
+	run.requireFits(100, "Download", "Paste a media URL", "Clear   ", "https://example.test/clip")
+	if screen := run.output(); strings.Contains(screen[strings.LastIndex(screen, "\x1b[2J"):], "1/5") {
+		t.Fatalf("the narrow step bar outlived the narrow window:\n%q", screen)
 	}
 }
 

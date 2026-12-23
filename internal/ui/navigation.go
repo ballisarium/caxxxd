@@ -79,26 +79,22 @@ func waitPromptInput(in *os.File, reader *bufio.Reader, timeout int) (bool, erro
 	if reader.Buffered() > 0 {
 		return true, nil
 	}
-	fds := []unix.PollFd{{Fd: int32(in.Fd()), Events: unix.POLLIN}}
+	// Not poll: on macOS it refuses /dev/tty, which is what standard input is
+	// when a script hands the terminal over with "caxxxd </dev/tty".
+	descriptor := int(in.Fd())
 	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return false, nil
 		}
-		ready, err := unix.Poll(fds, int((remaining+time.Millisecond-1)/time.Millisecond))
+		var readable unix.FdSet
+		readable.Set(descriptor)
+		wait := unix.NsecToTimeval(remaining.Nanoseconds())
+		ready, err := unix.Select(descriptor+1, &readable, nil, nil, &wait)
 		if err == unix.EINTR {
 			continue
 		}
-		if err != nil {
-			return false, err
-		}
-		if ready == 0 {
-			return false, nil
-		}
-		if fds[0].Revents&unix.POLLNVAL != 0 {
-			return false, os.ErrClosed
-		}
-		return fds[0].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) != 0, nil
+		return ready > 0, err
 	}
 }

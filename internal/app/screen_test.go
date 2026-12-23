@@ -16,9 +16,17 @@ func TestEveryStepGetsItsOwnScreen(t *testing.T) {
 		t.Fatalf("the session drew %d screens for 7 decisions:\n%s", screens, session.screen())
 	}
 
-	// Nothing may pile up: no screen carries two status bars.
+	// Nothing may pile up: no screen carries two step bars. From the second
+	// step on, a bar ticks off the link.
+	bars := 0
+	for _, screen := range session.screens() {
+		bars += strings.Count(screen, "✔ Link")
+	}
+	if bars == 0 {
+		t.Fatalf("no screen says which step it is:\n%s", session.screen())
+	}
 	for index, screen := range session.screens() {
-		if bars := strings.Count(screen, "▌ "); bars > 1 {
+		if bars := strings.Count(screen, "✔ Link"); bars > 1 {
 			t.Fatalf("screen %d shows %d steps at once:\n%s", index, bars, screen)
 		}
 	}
@@ -105,15 +113,15 @@ func TestARefusedFolderIsExplainedOnTheScreenThatFollows(t *testing.T) {
 func TestTheLogoOpensASessionAndEveryNewItem(t *testing.T) {
 	session := newSession(t, script(videoPath(pick("Download another"))...)).onATerminal().run()
 
-	// Once for the dependency check, then each source and link screen.
+	// Once for the dependency check, then each opening menu.
 	logos := 0
 	for _, screen := range session.screens() {
 		if strings.Contains(screen, "caxxxd  ·  test") {
 			logos++
 		}
 	}
-	if logos != 5 {
-		t.Fatalf("the logo was drawn on %d screens, want the opening one and both source/link pairs", logos)
+	if logos != 3 {
+		t.Fatalf("the logo was drawn on %d screens, want the check and both opening menus", logos)
 	}
 }
 

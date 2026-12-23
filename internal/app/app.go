@@ -255,15 +255,11 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 	defer func() {
 		runErr = errors.Join(runErr, a.closeCapture(), a.closeQueuedCaptures())
 	}()
-	a.console.SetStatus(ui.Status{
-		Version:     a.options.Version,
-		Steps:       len(stepTitles),
-		Destination: collapseHome(a.outputDir, a.options.Home),
-	})
+	a.console.SetSteps(stepTitles...)
 
 	a.loadPreferences()
 	if a.options.ConfigureCookies {
-		a.screen(stageLink)
+		a.screen(stageCookies)
 		if err := a.configureCookies(); err != nil {
 			if errors.Is(err, ErrInterrupted) {
 				return a.leave()
@@ -338,7 +334,6 @@ func (a *App) loadPreferences() {
 	a.outputDir = loaded.OutputDir
 	a.container = loaded.VideoContainer
 	a.audioFormat = loaded.AudioFormat
-	a.console.SetDestination(collapseHome(a.outputDir, a.options.Home))
 }
 
 // checkDependencies probes the external tools and refuses to go on without
@@ -353,12 +348,11 @@ func (a *App) checkDependencies(ctx context.Context) error {
 			return nil
 		}
 
-		a.console.Alert("caxxxd cannot run without them",
-			a.console.Fields([]ui.Field{
-				{Label: "yt-dlp", Value: dependencyState(status.YTDLP)},
-				{Label: "ffmpeg", Value: dependencyState(status.FFmpeg)},
-				{Label: "Install with", Value: "brew install " + strings.Join(status.Missing(), " ")},
-			})...)
+		a.console.AlertFields("caxxxd cannot run without them", []ui.Field{
+			{Label: "yt-dlp", Value: dependencyState(status.YTDLP), Whole: true},
+			{Label: "ffmpeg", Value: dependencyState(status.FFmpeg), Whole: true},
+			{Label: "Install with", Value: "brew install " + strings.Join(status.Missing(), " "), Whole: true},
+		})
 
 		choice, err := a.prompt.Choose("What now?", []Choice{
 			{Label: "Check again", Detail: "look for the tools once more"},
@@ -392,7 +386,6 @@ func (a *App) probeDependencies(ctx context.Context) (deps.Status, error) {
 	}
 
 	a.dependencies = status
-	a.console.SetStatus(a.statusWithTools())
 
 	if status.Ready() {
 		spinner.Done("yt-dlp and ffmpeg are ready")
@@ -418,15 +411,10 @@ func dependencyState(dependency deps.Dependency) string {
 	}
 }
 
-// statusWithTools rebuilds the status bar's tool segment from the last check.
-func (a *App) statusWithTools() ui.Status {
-	status := ui.Status{
-		Version:     a.options.Version,
-		Steps:       len(stepTitles),
-		Destination: collapseHome(a.outputDir, a.options.Home),
-		Tools:       toolMark("yt-dlp", a.dependencies.YTDLP) + "  " + toolMark("ffmpeg", a.dependencies.FFmpeg),
-	}
-	return status
+// banner is what the opening screen says is running: this version, and the two
+// tools it found.
+func (a *App) banner() string {
+	return a.options.Version + "  ·  " + toolMark("yt-dlp", a.dependencies.YTDLP) + "  " + toolMark("ffmpeg", a.dependencies.FFmpeg)
 }
 
 func toolMark(name string, dependency deps.Dependency) string {

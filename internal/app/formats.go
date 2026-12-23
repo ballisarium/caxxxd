@@ -100,12 +100,13 @@ func (t streamTable) row(format ytdlp.Format) string {
 	return ui.Cells(cells, t.widths)
 }
 
-// streamChoices turns streams into menu rows whose columns line up. The rows
-// are plain text: they are what type-to-search matches against.
+// streamChoices turns streams into menu rows whose columns line up.
+// Type-to-search matches against every column, including the ones the window has
+// no room for, so what it finds does not depend on the width.
 func streamChoices(formats []ytdlp.Format, table streamTable) []Choice {
 	choices := make([]Choice, 0, len(formats)+1)
 	for _, format := range formats {
-		choices = append(choices, Choice{Label: table.row(format)})
+		choices = append(choices, Choice{Label: table.row(format), Search: fullTable.row(format)})
 	}
 	return choices
 }

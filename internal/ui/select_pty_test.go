@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/creack/pty"
 )
 
 func TestMenuReadsFragmentedAndBatchedNavigation(t *testing.T) {
@@ -94,4 +97,227 @@ func TestMenuKeepsSummaryAndControlsWithinTheTerminalHeight(t *testing.T) {
 	if err != nil || selected != "9" {
 		t.Fatalf("scrolled menu returned (%q, %v), want the last item", selected, err)
 	}
+}
+
+func TestPastedTextAnswersAMenuThatTakesIt(t *testing.T) {
+	// Two links must not run together into one address that looks valid,
+	// whatever it was that stood between them.
+	for _, separator := range []string{"\r", "\u2028"} {
+		run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+			_, err := console.SelectOrPaste(in, "Pick a source", []MenuItem{{ID: "one", Label: "One"}}, "one", 8)
+			var pasted *ErrPasted
+			if errors.As(err, &pasted) {
+				return pasted.Text, nil
+			}
+			return "", err
+		})
+		run.waitFor("Pick a source")
+		run.send("\x1b[200~ https://example.test/")
+		run.send("видео" + separator + "https://second.test/\r\x1b[201~")
+		text, err := run.finish()
+		if err != nil || text != "https://example.test/видео\nhttps://second.test/" {
+			t.Fatalf("menu returned (%q, %v) for %q, want the pasted lines", text, err, separator)
+		}
+	}
+}
+
+func TestIdenticalRowsStayDistinct(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		return console.SelectItems(in, "Streams", []MenuItem{
+			{ID: "first", Label: "MP4", Detail: "1080p"},
+			{ID: "second", Label: "MP4", Detail: "1080p"},
+		}, "first", 8, false)
+	})
+	run.waitFor("Streams")
+	run.send("\x1b[B")
+	selected, err := run.finish()
+	if err != nil || selected != "second" {
+		t.Fatalf("menu returned (%q, %v), want the second of two equal rows", selected, err)
+	}
+}
+
+func TestAResizedMenuIsLaidOutAgain(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		console.Panel("Ready to download", "Title")
+		return console.SelectItems(in, "Start?", []MenuItem{
+			{ID: "now", Label: "Download", Detail: "save the file with these settings in the folder above"},
+			{ID: "later", Label: "Add to queue", Detail: "save this selection for a later download"},
+		}, "now", 8, false)
+	})
+	run.waitFor("Start?")
+	run.resize(20, 45)
+	run.send("\x1b[B")
+	selected, err := run.finish()
+	if err != nil || selected != "later" {
+		t.Fatalf("menu returned (%q, %v), want the row below", selected, err)
+	}
+	run.requireFits(45, "Ready to download", "Add to queue")
+}
+
+func TestACardShowsMoreInAWiderWindow(t *testing.T) {
+	const name = "AC/DC and a name that is far too long for the narrow window"
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		if err := pty.Setsize(in, &pty.Winsize{Rows: 24, Cols: 45}); err != nil {
+			return "", err
+		}
+		console.Screen()
+		console.SuccessFields("Download complete", []Field{{Label: "File", Value: name}})
+		return console.SelectItems(in, "What now?", []MenuItem{{ID: "quit", Label: "Quit"}}, "quit", 8, false)
+	})
+	run.waitFor("What now?")
+	if !strings.Contains(run.output(), "AC/DC and a name") {
+		t.Fatalf("the name lost its beginning, as only a path should:\n%q", run.output())
+	}
+	run.resize(24, 100)
+	if _, err := run.finish(); err != nil {
+		t.Fatal(err)
+	}
+	run.requireFits(100, name)
+}
+
+func TestTheSelectedRowStaysInAVeryShortWindow(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		console.Heading("Example Video", "Example Channel")
+		return console.SelectItems(in, "Video quality", []MenuItem{
+			{ID: "best", Label: "Best available", Detail: "whatever the site offers, in the best quality it has for this one item"},
+			{ID: "manual", Label: "Manual format selection", Detail: "pick exact streams from the table"},
+		}, "best", 8, true)
+	})
+	run.waitFor("Video quality")
+	run.resize(8, 40)
+	if _, err := run.finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	output := run.output()
+	screen := output[strings.LastIndex(output, "\x1b[2J"):]
+	_, below, _ := strings.Cut(screen, "❯")
+	// The answer is drawn by moving back up over the menu.
+	below, _, _ = strings.Cut(below, "A\r\x1b[J")
+	if rows := strings.Count(below, "\n"); rows > 7 {
+		t.Fatalf("%d lines follow the selected row in a window of 8:\n%q", rows, screen)
+	}
+}
+
+func TestATableIsLaidOutForTheWindowItIsIn(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		return console.SelectTable(in, func(width int) (string, []MenuItem) {
+			layout := "wide"
+			if width < 60 {
+				layout = "narrow"
+			}
+			return "Streams\n " + layout + " heading", []MenuItem{
+				{ID: "one", Label: layout + " one"},
+				{ID: "two", Label: layout + " two"},
+			}
+		}, "one", 8, false)
+	})
+	run.waitFor("wide heading")
+	run.send("\x1b[B")
+	run.resize(24, 45)
+	run.waitFor("narrow heading")
+	selected, err := run.finish()
+	if err != nil || selected != "two" {
+		t.Fatalf("menu returned (%q, %v), want the row selected before the resize", selected, err)
+	}
+	run.requireFits(45, "narrow heading", "narrow two")
+}
+
+func TestAFilterOutlivesTheColumnItMatched(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		return console.SelectTable(in, func(width int) (string, []MenuItem) {
+			items := []MenuItem{
+				{ID: "one", Label: "137 avc1", Search: "137 avc1"},
+				{ID: "two", Label: "136 avc1", Search: "136 avc1"},
+				{ID: "three", Label: "248 vp09", Search: "248 vp09"},
+			}
+			if width >= 60 {
+				return "Streams\n ID  CODEC", items
+			}
+			for i := range items {
+				items[i].Label, _, _ = strings.Cut(items[i].Label, " ")
+			}
+			return "Streams\n ID", items
+		}, "three", 8, true)
+	})
+	run.waitFor("CODEC")
+	run.send("avc1\x1b[B")
+	run.waitFor("2/2")
+	run.resize(24, 45)
+	selected, err := run.finish()
+	if err != nil || selected != "two" {
+		t.Fatalf("menu returned (%q, %v), want the row selected before the resize", selected, err)
+	}
+	run.requireFits(45, "Streams", "avc1", "2/2")
+}
+
+func TestTheScreenAboveASpinnerFollowsTheWindow(t *testing.T) {
+	stop := make(chan struct{})
+	run := startTerminalPrompt(t, func(console *Console, _ *os.File) (string, error) {
+		console.widthPinned = false
+		console.SetSteps("Link", "Media", "Format", "Review", "Download")
+		console.Screen()
+		console.Step(2)
+		spinner := console.Spinner("Reading media details")
+		<-stop
+		spinner.Done("Found it")
+		return "", nil
+	})
+	run.waitFor("Reading media details")
+	run.resize(20, 45)
+	close(stop)
+	if _, err := run.finish(); err != nil {
+		t.Fatal(err)
+	}
+	run.requireFits(45, "2/5", "Found it")
+}
+
+func TestAWindowCanChangeSizeAsADownloadOpens(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		progress := console.Progress()
+		defer progress.Stop()
+		if err := pty.Setsize(in, &pty.Winsize{Rows: 20, Cols: 50}); err != nil {
+			return "", err
+		}
+		// The first sample is drawn while the animation is still starting.
+		progress.Show(Sample{Known: true, Fraction: 0.5, Detail: "49.2 MiB / 98.5 MiB"})
+		return "", nil
+	})
+	if _, err := run.finish(); err != nil {
+		t.Fatal(err)
+	}
+	run.requireFits(50, "50%")
+}
+
+func TestAResizedDownloadIsLaidOutAgain(t *testing.T) {
+	stop := make(chan struct{})
+	run := startTerminalPrompt(t, func(console *Console, _ *os.File) (string, error) {
+		console.widthPinned = false
+		console.Screen()
+		console.Heading("Example Video", "Ctrl+C stops the download")
+		progress := console.Progress()
+		defer progress.Stop()
+		progress.Show(Sample{Known: true, Fraction: 0.5, Detail: "49.2 MiB / 98.5 MiB | 7.2 MiB/s | 9s left"})
+		<-stop
+		return "", nil
+	})
+	run.waitFor("50%")
+	run.resize(20, 45)
+	run.waitFor("━")
+	close(stop)
+	if _, err := run.finish(); err != nil {
+		t.Fatal(err)
+	}
+	run.requireFits(45, "Example Video", "50%")
 }

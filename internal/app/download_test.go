@@ -554,7 +554,7 @@ func TestDownloadingAnotherStartsFromAnEmptyLink(t *testing.T) {
 func TestTheDownloadStepNamesWhatIsRunning(t *testing.T) {
 	session := downloadSession(t, newFakeDownloader(doneEvent(nil)), pick("Quit")).run()
 
-	session.requireDrawn("5/5  DOWNLOAD", "Example Video")
+	session.requireDrawn("✔ Review", "Example Video", "Ctrl+C stops the download")
 }
 
 func TestAFailedRunKeepsTheLogsOutOfTheNextOne(t *testing.T) {

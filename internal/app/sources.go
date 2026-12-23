@@ -6,39 +6,64 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/ballisarium/caxxxd/internal/browser"
 )
 
-func (a *App) askSource() (stage, error) {
-	picked, err := a.prompt.Choose("Download from", []Choice{
+const sourceQuestion = "Paste a link, or choose a source"
+
+// askSource is the opening menu. A link pasted into it is the answer to the
+// question the first row would have asked, so it goes straight to the lookup.
+func (a *App) askSource(ctx context.Context) (stage, error) {
+	queued := "empty"
+	if len(a.queue) > 0 {
+		queued = fmt.Sprintf("%d waiting", len(a.queue))
+	}
+	cookies := a.preferences.CookieBrowser
+	if cookies == "" {
+		cookies = "off"
+	}
+	choices := []Choice{
 		{Label: "Media URL", Detail: "a supported site or a direct media link"},
 		{Label: "Web page · beta", Detail: "find media playing in a browser"},
-		{Label: "Supported sources", Detail: "where caxxxd can download from"},
-		{Label: fmt.Sprintf("Queue · %d", len(a.queue)), Detail: "download your reviewed selections in order"},
+		{Label: "Queue", Detail: queued},
 		{Label: "Download history", Detail: "open or reveal completed files"},
+		{Label: "Download folder", Detail: collapseHome(a.outputDir, a.options.Home), Apart: true},
+		{Label: "Browser cookies", Detail: cookies},
+		{Label: "Supported sources", Detail: "where caxxxd can download from"},
 		quitChoice,
-	}, 0)
+	}
+	stages := []stage{stageLink, stageBrowserPage, stageQueue, stageHistory, stageFolder, stageCookies, stageSources}
+
+	var (
+		picked int
+		pasted string
+		err    error
+	)
+	if paster, ok := a.prompt.(pastePrompter); ok {
+		picked, pasted, err = paster.ChooseOrPaste(sourceQuestion, choices, 0)
+	} else {
+		picked, err = a.prompt.Choose(sourceQuestion, choices, 0)
+	}
 	if errors.Is(err, ErrBack) {
 		return stageSource, nil
 	}
 	if err != nil {
 		return stageSource, err
 	}
-	switch picked {
-	case 0:
-		return stageLink, nil
-	case 1:
-		return stageBrowserPage, nil
-	case 2:
-		return stageSources, nil
-	case 3:
-		return stageQueue, nil
-	case 4:
-		return stageHistory, nil
-	default:
+	if pasted != "" {
+		if !browser.ValidURL(pasted) || strings.ContainsFunc(pasted, unicode.IsSpace) {
+			a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
+			return stageSource, nil
+		}
+		a.screen(stageLink)
+		return a.openLink(ctx, pasted)
+	}
+	if picked < 0 || picked >= len(stages) {
 		return stageSource, errQuit
 	}
+	return stages[picked], nil
 }
 
 func (a *App) showSources() (stage, error) {
@@ -49,7 +74,7 @@ func (a *App) showSources() (stage, error) {
 		"Web page · beta: play media in a capture tab, then select a stream.",
 		"Availability depends on the site, your access, and the media format.",
 		"Full extractor list: yt-dlp --list-extractors")
-	_, err := a.prompt.Choose("Return to downloads", []Choice{backChoice}, 0)
+	_, err := a.prompt.Choose("Return to downloads", []Choice{{Label: backChoice.Label, Quiet: true}}, 0)
 	return stageSource, err
 }
 

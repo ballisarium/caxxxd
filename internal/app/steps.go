@@ -40,54 +40,67 @@ const (
 	stageCapture
 	stageQueue
 	stageHistory
+	stageFolder
+	stageCookies
 )
 
 // stepTitles are the steps the status bar counts. Several stages share one
 // step: choosing a container is still choosing a format.
 var stepTitles = []string{"Link", "Media", "Format", "Review", "Download"}
 
-// stepOf maps a stage onto its step number and title.
-func stepOf(current stage) (int, string) {
+// stepOf maps a stage onto its step number.
+func stepOf(current stage) int {
 	switch current {
-	case stageSource:
-		return 1, "Start"
-	case stageQueue:
-		return 1, "Queue"
-	case stageHistory:
-		return 1, "History"
-	case stageCapture:
-		return 1, "Streams"
-	case stageBrowserPage:
-		return 1, "Browser"
-	case stageLink, stageSources:
-		return 1, stepTitles[0]
+	case stageLink, stageBrowserPage, stageCapture:
+		return 1
 	case stageRange, stageRangeStart, stageRangeEnd, stageRangeConfirm, stageMode:
-		return 2, stepTitles[1]
+		return 2
 	case stageReview:
-		return 4, stepTitles[3]
+		return 4
 	case stageDownload:
-		return 5, stepTitles[4]
+		return 5
 	default:
-		return 3, stepTitles[2]
+		return 3
 	}
 }
 
-// screen starts the display for a stage: a cleared terminal, the status bar,
+// placeOf names the stages beside the flow, which are not a step toward a file.
+func placeOf(current stage) string {
+	switch current {
+	case stageSources:
+		return "Supported sources"
+	case stageQueue:
+		return "Queue"
+	case stageHistory:
+		return "History"
+	case stageFolder:
+		return "Download folder"
+	case stageCookies:
+		return "Browser cookies"
+	default:
+		return ""
+	}
+}
+
+// screen starts the display for a stage: a cleared terminal, where it stands,
 // whatever the previous screen left to say, and the media being decided about.
 //
 // Everything a step draws is drawn again here, every time, which is what makes
 // a step a screen rather than another entry in a growing transcript.
 func (a *App) screen(current stage) {
 	a.current = current
-	number, title := stepOf(current)
 
 	a.console.Screen()
-	if current == stageLink || current == stageSource {
-		// The link step is where a session starts, and the only screen with
-		// room for the logo: everywhere else that space belongs to the media.
-		a.console.Logo(a.options.Version)
+	switch place := placeOf(current); {
+	case current == stageSource:
+		// The opening menu is the only screen with room for the logo:
+		// everywhere else that space belongs to the media.
+		a.console.Logo(a.banner())
+	case place != "":
+		a.console.Place(place)
+	default:
+		a.console.Step(stepOf(current))
 	}
-	a.console.Step(number, title)
 	a.deliver()
 
 	if a.info.Title != "" && showsMedia(current) {
@@ -114,7 +127,7 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 
 	switch current {
 	case stageSource:
-		return a.askSource()
+		return a.askSource(ctx)
 	case stageSources:
 		return a.showSources()
 	case stageBrowserPage:
@@ -125,6 +138,10 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.askQueue()
 	case stageHistory:
 		return a.askHistory()
+	case stageFolder:
+		return a.changeFolder()
+	case stageCookies:
+		return a.changeCookies()
 	case stageLink:
 		return a.askLink(ctx)
 	case stageRange:
@@ -165,7 +182,6 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 	if browser == "" {
 		browser = "off"
 	}
-	a.console.Hint("Browser cookies: " + browser + " · configure with caxxxd --cookies")
 	// A URL from the command line is offered as a prefilled answer, and so is
 	// the one already loaded: coming back to this step to fix a typo should
 	// not mean typing the whole link again.
@@ -176,7 +192,7 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 
 	typed, err := a.prompt.Text(
 		"Paste a media URL",
-		"One item per link. Blank goes back.",
+		"One item per link · Browser cookies: "+browser,
 		prefill,
 	)
 	if errors.Is(err, ErrBack) {
@@ -194,7 +210,12 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 		return stageSource, nil
 	}
 
-	a.url = value
+	return a.openLink(ctx, value)
+}
+
+// openLink starts over with a new item.
+func (a *App) openLink(ctx context.Context, link string) (stage, error) {
+	a.url = link
 	if !a.sectionFixed {
 		a.options.Section = nil
 	}
@@ -245,7 +266,7 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		}
 	}
 
-	spinner.Done("Found " + ui.Truncate(info.Title, a.console.Width()/2))
+	spinner.Done("Found " + info.Title)
 	a.info = info
 	a.clearManualSelection()
 	if !a.sectionFixed {
@@ -254,37 +275,33 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	return stageMode, nil
 }
 
-// showMedia is the card every later step refers back to.
+// showMedia is the heading every later step refers back to.
 func (a *App) showMedia() {
 	platform := a.info.Platform
 	if platform == "Youtube" {
 		platform = "YouTube"
 	}
 
-	fields := []ui.Field{}
-	if a.info.Uploader != "" {
-		fields = append(fields, ui.Field{Label: "Uploader", Value: a.info.Uploader})
+	facts := []string{}
+	for _, fact := range []string{a.info.Uploader, platform, ui.FormatDuration(a.info.Duration), bestPicture(a.info.Formats)} {
+		if fact != "" {
+			facts = append(facts, fact)
+		}
 	}
-	if platform != "" {
-		fields = append(fields, ui.Field{Label: "Platform", Value: platform})
-	}
-	fields = append(fields,
-		ui.Field{Label: "Duration", Value: ui.FormatDuration(a.info.Duration)},
-		ui.Field{Label: "Streams", Value: streamSummary(a.info.Formats)},
-	)
-
-	a.console.Panel(ui.Truncate(a.info.Title, a.console.Width()-8), a.console.Fields(fields)...)
+	a.console.Heading(a.info.Title, strings.Join(facts, " · "))
 }
 
-// streamSummary counts what the site is actually offering. The two halves
-// overlap by design: a combined stream carries both picture and sound.
-func streamSummary(formats []ytdlp.Format) string {
-	video := len(ytdlp.FormatsByKind(formats, ytdlp.FormatKindMuxed, ytdlp.FormatKindVideo))
-	audio := len(ytdlp.FormatsByKind(formats, ytdlp.FormatKindAudio))
-
-	return strconv.Itoa(len(formats)) + " downloadable  ·  " +
-		strconv.Itoa(video) + " with picture  ·  " +
-		strconv.Itoa(audio) + " audio only"
+// bestPicture is the tallest picture the site offers, which is what the quality
+// step is about to be decided against.
+func bestPicture(formats []ytdlp.Format) string {
+	tallest := 0
+	for _, format := range formats {
+		tallest = max(tallest, format.Height)
+	}
+	if tallest == 0 {
+		return ""
+	}
+	return "up to " + strconv.Itoa(tallest) + "p"
 }
 
 // askMode is the top-level choice: keep the picture, or only the sound.
@@ -455,11 +472,11 @@ func (a *App) askRangeEnd() (stage, error) {
 
 func (a *App) confirmRange() (stage, error) {
 	a.console.Accent("3 / 3  ·  Check your clip")
-	a.console.Panel("Your clip", a.console.Fields([]ui.Field{
+	a.console.PanelFields("Your clip", []ui.Field{
 		{Label: "From", Value: ui.FormatDuration(float64(a.rangeDraft.Start))},
 		{Label: "To", Value: ui.FormatDuration(float64(a.rangeDraft.End))},
 		{Label: "Clip length", Value: ui.FormatDuration(float64(a.rangeDraft.End - a.rangeDraft.Start))},
-	})...)
+	})
 	picked, err := a.prompt.Choose("Confirm this clip?", []Choice{
 		{Label: "Use this clip", Detail: "continue with these start and end times"},
 		{Label: "Change start", Detail: "choose a different beginning"},
@@ -694,22 +711,28 @@ func (a *App) confirmLossyConversion(format domain.AudioFormat) (bool, error) {
 	return picked == 0, err
 }
 
-// askManualVideo is the exact stream table for anything carrying a picture.
+// chooseStream shows the exact stream table. The row after the last stream is
+// the way back.
+func (a *App) chooseStream(question string, streams []ytdlp.Format) (int, error) {
+	layout := func(width int) (string, []Choice) {
+		table := tableFor(width)
+		return question + "\n" + table.header(), append(streamChoices(streams, table), backChoice)
+	}
+	if table, ok := a.prompt.(tablePrompter); ok {
+		return table.ChooseRow(layout, 0)
+	}
+	question, choices := layout(a.console.Width())
+	return a.prompt.Choose(question, choices, 0)
+}
+
+// askManualVideo picks from anything carrying a picture.
 func (a *App) askManualVideo() (stage, error) {
 	streams := a.videoStreams()
-	table := tableFor(a.console.Width())
-	choices := streamChoices(streams, table)
-	choices = append(choices, backChoice)
-
-	if filterable(len(choices)) {
-		a.console.Hint("Type to search the table: an id, a resolution, a codec, or a container.")
-	}
-	a.console.Accent(table.header())
-	picked, err := a.prompt.Choose("Choose a video stream", choices, 0)
+	picked, err := a.chooseStream("Choose a video stream", streams)
 	if err != nil {
 		return stageManualVideo, err
 	}
-	if picked == len(choices)-1 {
+	if picked == len(streams) {
 		return stageVideoQuality, nil
 	}
 
@@ -734,27 +757,19 @@ func (a *App) askManualVideo() (stage, error) {
 	return stageManualAudio, nil
 }
 
-// askManualAudio is the exact stream table for sound.
+// askManualAudio picks from the streams that are sound alone.
 func (a *App) askManualAudio() (stage, error) {
 	streams := a.audioStreams()
-	table := tableFor(a.console.Width())
-	choices := streamChoices(streams, table)
-	choices = append(choices, backChoice)
-
 	question := "Choose an audio stream"
 	if a.manual.videoID != "" {
 		question += " to pair with " + a.manual.videoID
 	}
 
-	if filterable(len(choices)) {
-		a.console.Hint("Type to search the table: an id, a bitrate, a codec, or a container.")
-	}
-	a.console.Accent(table.header())
-	picked, err := a.prompt.Choose(question, choices, 0)
+	picked, err := a.chooseStream(question, streams)
 	if err != nil {
 		return stageManualAudio, err
 	}
-	if picked == len(choices)-1 {
+	if picked == len(streams) {
 		// Half a pair is not a selection: drop it on the way back.
 		if a.mode == domain.MediaModeVideo {
 			a.manual.videoID = ""
@@ -780,19 +795,19 @@ func (a *App) audioStreams() []ytdlp.Format {
 
 // askReview is the last look before anything is written to disk.
 func (a *App) askReview() (stage, error) {
-	a.console.Panel("Ready to download", a.console.Fields(a.reviewFields())...)
+	a.console.PanelFields("Ready to download", a.reviewFields())
 
 	choices := []Choice{
 		{Label: "Download", Detail: "save the file with these settings"},
-		{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home)},
+		{Label: "Add to queue", Detail: "save this selection for a later download"},
+		{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home), Apart: true},
 	}
+	const queueIndex, folderIndex = 1, 2
 	changeRange := -1
 	if !a.sectionFixed {
 		changeRange = len(choices)
 		choices = append(choices, Choice{Label: "Change time range", Detail: "choose a different part of the video"})
 	}
-	queueIndex := len(choices)
-	choices = append(choices, Choice{Label: "Add to queue", Detail: "save this selection for a later download"})
 	backIndex := len(choices)
 	choices = append(choices, backChoice)
 	quitIndex := len(choices)
@@ -806,7 +821,7 @@ func (a *App) askReview() (stage, error) {
 	switch picked {
 	case 0:
 		return stageDownload, nil
-	case 1:
+	case folderIndex:
 		if err := a.askDestination(); err != nil {
 			return stageReview, err
 		}
@@ -827,7 +842,7 @@ func (a *App) askReview() (stage, error) {
 
 // reviewFields is the plan, in the order someone checking it would read it.
 func (a *App) reviewFields() []ui.Field {
-	fields := []ui.Field{{Label: "Title", Value: ui.Truncate(a.info.Title, a.console.Width()-20)}}
+	fields := []ui.Field{{Label: "Title", Value: a.info.Title}}
 	if a.options.Section != nil {
 		fields = append(fields, ui.Field{Label: "Time range", Value: a.options.Section.String()})
 	}
@@ -921,6 +936,18 @@ func (a *App) askDestination() error {
 	}
 
 	a.outputDir = filepath.Clean(expanded)
-	a.console.SetDestination(collapseHome(a.outputDir, a.options.Home))
 	return nil
+}
+
+// changeFolder sets the download folder from the opening menu, where there is
+// no download to remember it later.
+func (a *App) changeFolder() (stage, error) {
+	previous := a.outputDir
+	if err := a.askDestination(); err != nil {
+		return stageFolder, err
+	}
+	if a.outputDir != previous {
+		a.savePreferences()
+	}
+	return stageSource, nil
 }

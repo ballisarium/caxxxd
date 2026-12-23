@@ -278,7 +278,7 @@ func (s *scriptPrompter) Text(question, _, initial string) (string, error) {
 
 func (s *scriptPrompter) Choose(question string, choices []app.Choice, _ int) (int, error) {
 	s.t.Helper()
-	if question == "Download from" && s.autoSource {
+	if question == sourceQuestion && s.autoSource {
 		return 0, nil
 	}
 	s.questions = append(s.questions, question)
@@ -351,6 +351,9 @@ type session struct {
 	outputDir  string
 	err        error
 }
+
+// sourceQuestion is what the opening menu asks.
+const sourceQuestion = "Paste a link, or choose a source"
 
 // clearScreen is the sequence a screen is wiped with before it is redrawn.
 const clearScreen = "\x1b[H\x1b[2J"
