@@ -2,8 +2,12 @@ package ytdlp_test
 
 import (
 	"context"
+	"encoding/binary"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,17 +36,164 @@ printf 'trimmed' > "$output"
 
 const fakeProbeScript = `#!/bin/sh
 case "$*" in
-  *"stream=codec_type"*) printf 'video,0\naudio,0\n' ;;
+  *"V -show_entries stream=index"*) printf '0\n' ;;
+  *"format=start_time"*) printf 'packet,0.000000,0.500000\npacket,16.500000,0.500000\nformat,0.000000\n' ;;
   *) printf '8.899000\n' ;;
 esac
 `
 
 const fakeAudioProbeScript = `#!/bin/sh
 case "$*" in
-  *"stream=codec_type"*) printf 'audio,0\nvideo,1\n' ;;
+  *"V -show_entries stream=index"*) ;;
+  *"format=start_time"*) printf 'packet,2.000000,0.500000\npacket,18.500000,0.500000\nformat,2.000000\n' ;;
   *) printf '0.000000\n' ;;
 esac
 `
+
+// The clip opens, and the copy made of it does not.
+const fakeEmptyCopyProbeScript = `#!/bin/sh
+case "$*" in
+  *caxxxd-trim*) exit 1 ;;
+  *"V -show_entries stream=index"*) printf '0\n' ;;
+  *"format=start_time"*) printf 'packet,16.500000,0.500000\nformat,0.000000\n' ;;
+  *) printf '8.899000\n' ;;
+esac
+`
+
+// makeMedia makes a short file with the real ffmpeg.
+func makeMedia(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	path := filepath.Join(t.TempDir(), name)
+	args = append(append([]string{"-v", "error"}, args...), path)
+	if output, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		t.Fatalf("make %s: %v\n%s", name, err, output)
+	}
+	return path
+}
+
+// probeNumber reads one number from a file with the real ffprobe.
+func probeNumber(t *testing.T, path string, args ...string) float64 {
+	t.Helper()
+	args = append(append([]string{"-v", "error"}, args...), "-of", "default=noprint_wrappers=1:nokey=1", path)
+	output, err := exec.Command("ffprobe", args...).Output()
+	if err != nil {
+		t.Fatalf("ffprobe %v: %v", args, err)
+	}
+	value, err := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
+	if err != nil {
+		t.Fatalf("ffprobe %v: %v", args, err)
+	}
+	return value
+}
+
+// The shapes yt-dlp leaves a section in. It ends where it should each time, and
+// what comes ahead of its start depends on the file.
+func TestTrimmerKeepsEverythingThatWasAskedFor(t *testing.T) {
+	near := func(got, want float64) bool { return math.Abs(got-want) < 0.15 }
+	const picture = "testsrc=size=64x64:rate=25:duration="
+
+	t.Run("sound ahead of the first picture", func(t *testing.T) {
+		// Asked for the last three seconds. The keyframe before them is one
+		// second early, and the sound begins eight seconds before that. H.264
+		// stores its pictures in another order than they are shown in.
+		path := makeMedia(t, "clip.mkv",
+			"-itsoffset", "8", "-f", "lavfi", "-i", picture+"4", "-f", "lavfi", "-i", "sine=duration=12",
+			"-c:v", "libx264", "-g", "25", "-c:a", "aac")
+		if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 33}); err != nil {
+			t.Fatalf("Trim: %v", err)
+		}
+		length := probeNumber(t, path, "-show_entries", "format=duration")
+		sound := probeNumber(t, path, "-select_streams", "a:0", "-read_intervals", "%+#1", "-show_entries", "packet=pts_time")
+		if !near(length, 4) || !near(sound, 0) {
+			t.Fatalf("the clip is %.2f s long with sound from %.2f, want all 4 s from the keyframe on", length, sound)
+		}
+		output, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+		if err != nil {
+			t.Fatalf("list the pictures: %v", err)
+		}
+		pictures, last := strings.Fields(string(output)), -1.0
+		for _, line := range pictures {
+			at, err := strconv.ParseFloat(line, 64)
+			if err != nil || at <= last {
+				t.Fatalf("a picture at %q follows the one at %.3f", line, last)
+			}
+			last = at
+		}
+		if len(pictures) != 100 {
+			t.Fatalf("the clip has %d pictures, want all 100", len(pictures))
+		}
+	})
+
+	t.Run("a video that opens with sound alone", func(t *testing.T) {
+		// Asked for the last five seconds, and the first picture comes a second
+		// into them.
+		path := makeMedia(t, "clip.mkv",
+			"-itsoffset", "2", "-f", "lavfi", "-i", picture+"4", "-f", "lavfi", "-i", "sine=duration=6",
+			"-c:v", "mpeg4", "-g", "999", "-c:a", "aac")
+		if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 35}); err != nil {
+			t.Fatalf("Trim: %v", err)
+		}
+		length := probeNumber(t, path, "-show_entries", "format=duration")
+		first := probeNumber(t, path, "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries", "packet=pts_time")
+		if !near(length, 5.1) || !near(first, 1.1) {
+			t.Fatalf("the clip is %.2f s long with a picture from %.2f, want 5 s and the second of sound", length, first)
+		}
+	})
+
+	t.Run("a video that is turned when it is played", func(t *testing.T) {
+		// Phones save video this way, and ffprobe describes it at more length.
+		upright := makeMedia(t, "upright.mkv",
+			"-itsoffset", "2", "-f", "lavfi", "-i", picture+"4", "-f", "lavfi", "-i", "sine=duration=6",
+			"-c:v", "mpeg4", "-g", "25", "-c:a", "aac")
+		path := makeMedia(t, "clip.mkv", "-display_rotation", "90", "-i", upright, "-c", "copy")
+		if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 33}); err != nil {
+			t.Fatalf("Trim: %v", err)
+		}
+		if pictures := probeNumber(t, path, "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets"); pictures != 100 {
+			t.Fatalf("the clip has %.0f pictures, want all 100", pictures)
+		}
+	})
+
+	t.Run("an exact MP4", func(t *testing.T) {
+		// An MP4 can hide the pictures between the keyframe and the start.
+		full := makeMedia(t, "full.mp4", "-f", "lavfi", "-i", picture+"5", "-c:v", "mpeg4", "-g", "999")
+		path := makeMedia(t, "clip.mp4", "-ss", "1.5", "-t", "2", "-i", full, "-c", "copy")
+		if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 32}); err != nil {
+			t.Fatalf("Trim: %v", err)
+		}
+		if length := probeNumber(t, path, "-show_entries", "format=duration"); !near(length, 2) {
+			t.Fatalf("the clip is %.2f s long, want the 2 s asked for", length)
+		}
+	})
+
+	t.Run("sound alone", func(t *testing.T) {
+		// Asked for the last two seconds, which are the ones that are not silent.
+		// The first timestamp is not zero, which containers count in different ways.
+		path := makeMedia(t, "clip.mka", "-f", "lavfi", "-i", "aevalsrc='if(gte(t,3),0.5*sin(3000*t),0)':duration=5",
+			"-c:a", "pcm_s16le", "-output_ts_offset", "5")
+		if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 32}); err != nil {
+			t.Fatalf("Trim: %v", err)
+		}
+		samples, err := exec.Command("ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", "8000", "-").Output()
+		if err != nil {
+			t.Fatalf("decode the clip: %v", err)
+		}
+		loud := 0
+		for index := 0; index+1 < len(samples); index += 2 {
+			if value := int16(binary.LittleEndian.Uint16(samples[index:])); value > 500 || value < -500 {
+				loud++
+			}
+		}
+		if length := float64(len(samples)) / 2 / 8000; !near(length, 2) || float64(loud) < 0.8*2*8000 {
+			t.Fatalf("the clip is %.2f s long with %.2f s of sound, want 2 of 2", length, float64(loud)/8000)
+		}
+	})
+}
 
 func TestTrimmerNormalizesTheFileWithStreamCopyAndReplacesIt(t *testing.T) {
 	binary := fakeBinary(t, fakeTrimScript)
@@ -68,7 +219,7 @@ func TestTrimmerNormalizesTheFileWithStreamCopyAndReplacesIt(t *testing.T) {
 	}
 
 	args := readLines(t, argsPath)
-	assertContainsSequence(t, args, "-ss", "8.899", "-i", input, "-t", "7", "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero")
+	assertContainsSequence(t, args, "-i", input, "-map", "0", "-c", "copy", "-bsf:a", "noise=drop='lt((pts+duration)*tb,8.899)'")
 	output := args[len(args)-1]
 	if output == input {
 		t.Fatal("ffmpeg output must be a temporary path, not the input")
@@ -88,28 +239,41 @@ func TestTrimmerNormalizesTheFileWithStreamCopyAndReplacesIt(t *testing.T) {
 	}
 }
 
-func TestTrimmerKeepsTheOriginalWhenFfmpegFails(t *testing.T) {
-	binary := fakeBinary(t, fakeTrimScript)
-	probe := fakeBinary(t, fakeProbeScript)
-	input := filepath.Join(t.TempDir(), "clip.mkv")
-	if err := os.WriteFile(input, []byte("original"), 0o600); err != nil {
-		t.Fatalf("seed input: %v", err)
-	}
-	argsPath := filepath.Join(t.TempDir(), "ffmpeg-args")
-	t.Setenv("CAXXXD_TRIM_ARGS", argsPath)
-	t.Setenv("CAXXXD_TRIM_MODE", "fail")
-
-	err := (ytdlp.Trimmer{Binary: binary, Probe: probe}).Trim(context.Background(), input, domain.TimeRange{Start: 5, End: 12})
-	if err == nil {
-		t.Fatal("Trim succeeded, want ffmpeg failure")
+func TestTrimmerKeepsTheOriginalWithoutAGoodCopy(t *testing.T) {
+	tests := []struct {
+		name  string
+		mode  string
+		probe string
+	}{
+		{"ffmpeg fails", "fail", fakeProbeScript},
+		{"ffmpeg succeeds with nothing in the file", "success", fakeEmptyCopyProbeScript},
 	}
 
-	content, readErr := os.ReadFile(input)
-	if readErr != nil {
-		t.Fatalf("read original input: %v", readErr)
-	}
-	if string(content) != "original" {
-		t.Fatalf("input content = %q, want original file preserved", content)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			binary := fakeBinary(t, fakeTrimScript)
+			probe := fakeBinary(t, test.probe)
+			input := filepath.Join(t.TempDir(), "clip.mkv")
+			if err := os.WriteFile(input, []byte("original"), 0o600); err != nil {
+				t.Fatalf("seed input: %v", err)
+			}
+			argsPath := filepath.Join(t.TempDir(), "ffmpeg-args")
+			t.Setenv("CAXXXD_TRIM_ARGS", argsPath)
+			t.Setenv("CAXXXD_TRIM_MODE", test.mode)
+
+			err := (ytdlp.Trimmer{Binary: binary, Probe: probe}).Trim(context.Background(), input, domain.TimeRange{Start: 5, End: 12})
+			if err == nil {
+				t.Fatal("Trim succeeded, want a failure")
+			}
+
+			content, readErr := os.ReadFile(input)
+			if readErr != nil {
+				t.Fatalf("read original input: %v", readErr)
+			}
+			if string(content) != "original" {
+				t.Fatalf("input content = %q, want original file preserved", content)
+			}
+		})
 	}
 }
 
@@ -129,7 +293,7 @@ func TestTrimmerDropsAttachedPictureFromAudioOutput(t *testing.T) {
 	}
 
 	args := readLines(t, argsPath)
-	assertContainsSequence(t, args, "-map", "0:a:0", "-c", "copy")
+	assertContainsSequence(t, args, "-i", input, "-map", "0:a:0", "-c", "copy", "-bsf:a", "noise=drop='lt((pts+duration)*tb,9.900)'")
 }
 
 func TestTrimmerRejectsAnInvalidSectionBeforeStartingFfmpeg(t *testing.T) {

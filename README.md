@@ -168,8 +168,10 @@ for a range you already know:
 caxxxd --section 90-120 "https://www.youtube.com/watch?v=..."
 ```
 
-a range supplied with `--section` stays fixed for that run. clips use stream
-copy, so cuts can land near keyframes rather than at an exact frame.
+a range supplied with `--section` stays fixed for that run. clips are copied,
+not re-encoded, so a picture can only begin at a keyframe. nothing you asked for
+is lost, but MKV and WebM may open a few seconds early. MP4 usually hides that
+part, and audio clips begin on time.
 
 ### browser cookies
 
