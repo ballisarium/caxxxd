@@ -206,6 +206,9 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
   included, offer it only up to 1080p, and it is not available where a site does
   not name its codecs. the container menu shows the resolution, codecs, and size
   each choice gives for the selected item.
+- a file is named after its title, ID, and what was chosen for it, such as the
+  resolution or the audio format, so different downloads of one item are kept
+  side by side.
 - audio defaults to the source format; MP3, M4A, Opus, FLAC, and WAV are available.
 - subtitles produce one UTF-8 `.txt` from an uploaded or automatic track.
   no speech transcription is performed.

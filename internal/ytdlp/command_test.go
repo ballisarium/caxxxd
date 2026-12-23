@@ -103,8 +103,49 @@ func TestBuildSectionDownloadUsesTheTimeRangeAndDistinctOutputName(t *testing.T)
 	}
 
 	assertContainsSequence(t, args, "--download-sections", "*5:30-6:20")
-	assertContainsSequence(t, args, "-o", "%(title)s [%(id)s] [%(section_start)s-%(section_end)s].%(ext)s")
+	assertContainsSequence(t, args, "-o", "%(title)s [%(id)s] [%(height&{}p|video)s%(requested_formats&| MKV)s] [330-380].%(ext)s")
 	assertLacks(t, args, "--force-keyframes-at-cuts")
+}
+
+func TestDownloadsOfOneVideoDoNotShareAFileName(t *testing.T) {
+	// yt-dlp takes a file that is already there for the one it was asked for, or
+	// for the one to convert, and then removes it. A transcript replaces one that
+	// has its name.
+	section := &domain.TimeRange{Start: 2, End: 4}
+	tests := []struct {
+		request ytdlp.DownloadRequest
+		want    string
+	}{
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMKV}, " [%(height&{}p|video)s%(requested_formats&| MKV)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4}, " [%(height&{}p|video)s%(requested_formats&| MP4)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerWebM}, " [%(height&{}p|video)s%(requested_formats&| WEBM)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264}, " [%(height&{}p|video)s H.264]"},
+		{ytdlp.DownloadRequest{MuxedFormatID: "18"}, " [format %(format_id)s]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio}, " [audio]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}, " [MP3]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio, AudioFormatID: "251"}, " [format %(format_id)s audio]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru"}, ""},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru", SubtitleAutomatic: true}, " [automatic]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru", Section: section}, " [2-4]"},
+	}
+
+	taken := map[string]bool{}
+	for _, test := range tests {
+		request := test.request
+		request.URL, request.OutputDir = "https://example.test/video", "/tmp/out"
+		if request.Mode == "" {
+			request.Mode = domain.MediaModeVideo
+		}
+		args, err := ytdlp.BuildCommand(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContainsSequence(t, args, "-o", "%(title)s [%(id)s]"+test.want+".%(ext)s")
+		if taken[test.want] {
+			t.Fatalf("two downloads are saved as %q", test.want)
+		}
+		taken[test.want] = true
+	}
 }
 
 func TestBuildAlwaysSetsStructuredOutputContract(t *testing.T) {
@@ -123,7 +164,6 @@ func TestBuildAlwaysSetsStructuredOutputContract(t *testing.T) {
 	assertContainsSequence(t, args, "--newline")
 	assertContainsSequence(t, args, "--progress-delta", "0.2")
 	assertContainsSequence(t, args, "--output-na-placeholder", "NA")
-	assertContainsSequence(t, args, "-o", "%(title)s [%(id)s].%(ext)s")
 	assertContainsSequence(t, args, "--print", "after_move:__CAXXXD_FILE__%(filepath)s")
 
 	var templates []string

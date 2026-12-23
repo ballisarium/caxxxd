@@ -452,10 +452,10 @@ func (a *App) savePreferences() {
 func (a *App) reportSuccess() (stage, error) {
 	fields := []ui.Field{}
 	if a.completedPath != "" {
-		// The card fits both of these on its own, shortening a path from its
-		// front and a name from its end.
+		// The card shortens a folder from its front. A name is shown in full,
+		// because it ends in what was chosen.
 		fields = append(fields,
-			ui.Field{Label: "File", Value: filepath.Base(a.completedPath)},
+			ui.Field{Label: "File", Value: filepath.Base(a.completedPath), Whole: true},
 			ui.Field{Label: "Folder", Value: collapseHome(filepath.Dir(a.completedPath), a.options.Home)},
 		)
 	} else {

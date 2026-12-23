@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 )
@@ -54,13 +55,6 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	}
 	sectionDownload := request.Section != nil && request.Mode != domain.MediaModeSubtitles
 
-	outputTemplate := "%(title)s [%(id)s].%(ext)s"
-	if sectionDownload {
-		// A clipped file needs a distinct name or a previous full download could
-		// make yt-dlp treat the requested section as already complete.
-		outputTemplate = "%(title)s [%(id)s] [%(section_start)s-%(section_end)s].%(ext)s"
-	}
-
 	args, err := CookieArgs(request.CookieBrowser)
 	if err != nil {
 		return nil, err
@@ -83,7 +77,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--progress-template", "postprocess:"+postProcessMarker+"%(progress.status)s",
 		"--print", "after_move:"+fileMarker+"%(filepath)s",
 		"-P", request.OutputDir,
-		"-o", outputTemplate,
+		"-o", outputTemplate(request),
 	)
 	if sectionDownload {
 		args = append(args, "--download-sections", request.Section.Selector())
@@ -115,6 +109,64 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	return append(args, request.URL), nil
 }
 
+// outputTemplate names a file after its title and what was chosen for it.
+//
+// yt-dlp takes a file that already has the name for the one it was asked for,
+// and reports success. It does the same with a file it is about to convert, and
+// removes that one afterwards. So a choice has a name of its own wherever one
+// could pass for another or be lost to it. Separate streams merged into MKV, MP4,
+// or WebM differ by extension alone, which is enough: yt-dlp writes each straight
+// into its container.
+//
+// A transcript is named after the subtitles it is made from, and replaces one
+// that has its name. yt-dlp adds the language and always fetches the whole track,
+// so the section is spelled out here.
+func outputTemplate(request DownloadRequest) string {
+	name := "%(title)s [%(id)s]"
+	switch request.Mode {
+	case domain.MediaModeVideo:
+		name += " [" + videoChoice(request) + "]"
+	case domain.MediaModeAudio:
+		name += " [" + audioChoice(request) + "]"
+	case domain.MediaModeSubtitles:
+		if request.SubtitleAutomatic {
+			name += " [automatic]"
+		}
+	}
+	if request.Section != nil {
+		name += fmt.Sprintf(" [%d-%d]", request.Section.Start, request.Section.End)
+	}
+	return name + ".%(ext)s"
+}
+
+func videoChoice(request DownloadRequest) string {
+	if manualVideo(request) {
+		return "format %(format_id)s"
+	}
+	const height = "%(height&{}p|video)s"
+	switch request.Container {
+	case domain.VideoContainerMP4H264:
+		return height + " H.264"
+	case "":
+		return height
+	default:
+		// Separate streams are merged into the container they are for. A combined
+		// one is saved in its own first, and has to name the one it is to become.
+		return height + "%(requested_formats&| " + strings.ToUpper(string(request.Container)) + ")s"
+	}
+}
+
+func audioChoice(request DownloadRequest) string {
+	choice := strings.ToUpper(string(request.AudioFormat))
+	if request.AudioFormat == "" || request.AudioFormat == domain.AudioFormatSource {
+		choice = "audio"
+	}
+	if request.AudioFormatID != "" {
+		return "format %(format_id)s " + choice
+	}
+	return choice
+}
+
 func buildSubtitleArgs(request DownloadRequest) ([]string, error) {
 	if request.SubtitleLanguage == "" {
 		return nil, errors.New("subtitle language is required")
@@ -133,9 +185,13 @@ func buildSubtitleArgs(request DownloadRequest) ([]string, error) {
 	), nil
 }
 
+// manualVideo reports whether the streams were picked by hand.
+func manualVideo(request DownloadRequest) bool {
+	return request.MuxedFormatID != "" || request.VideoFormatID != "" || request.AudioFormatID != ""
+}
+
 func buildVideoArgs(request DownloadRequest) ([]string, error) {
-	manual := request.MuxedFormatID != "" || request.VideoFormatID != "" || request.AudioFormatID != ""
-	if manual {
+	if manualVideo(request) {
 		selector, err := manualVideoSelector(request)
 		if err != nil {
 			return nil, err
