@@ -1,9 +1,11 @@
 package ytdlp
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -78,6 +80,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--print", "after_move:"+fileMarker+"%(filepath)s",
 		"-P", request.OutputDir,
 		"-o", outputTemplate(request),
+		"--parse-metadata", "%(title)s:^"+shortName(titleField, titleRoom(request)),
+		// An ID of more than 45 characters takes the room of the title.
+		"--parse-metadata", "%(id.45&long|)s %(title)s:^long "+shortName(titleField, leastTitle),
 	)
 	if sectionDownload {
 		args = append(args, "--download-sections", request.Section.Selector())
@@ -109,6 +114,47 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	return append(args, request.URL), nil
 }
 
+// titleField is what yt-dlp is told to call the title in a file name.
+const titleField = "caxxxd_title"
+
+// Some sites use a whole description as the title, and macOS allows a name 255
+// UTF-16 units, which yt-dlp needs a part of for its temporary files. These are
+// the units a title gets when there is room, and when there is not. An ID is never
+// cut: a part of one could pass for another.
+const (
+	mostTitle  = 100
+	leastTitle = 20
+)
+
+// titleRoom is how long a title may be next to the streams picked by hand. yt-dlp
+// repeats the ID of each in the name of a temporary file.
+func titleRoom(request DownloadRequest) int {
+	// What is left of 255 after an ID of 45, a streamLabel, a section, and what
+	// yt-dlp adds.
+	const room = 109
+	longest := max(len(request.VideoFormatID), len(request.AudioFormatID), len(request.MuxedFormatID))
+	return min(mostTitle, max(leastTitle, room-longest))
+}
+
+// streamLabel tells the streams picked by hand from any others. Some sites make
+// the ID of a stream out of a description, and a digest stands in for that.
+func streamLabel(request DownloadRequest) string {
+	ids := request.MuxedFormatID + request.VideoFormatID + "+" + request.AudioFormatID
+	if len(ids) > 40 {
+		return fmt.Sprintf("format %x", sha256.Sum256([]byte(ids)))[:len("format ")+12]
+	}
+	return "format %(format_id)s"
+}
+
+// shortName is a pattern for the start of a title, up to a number of UTF-16
+// units. A character outside the basic plane, such as an emoji, takes two, and
+// the pattern counts it as such. It is written for Python.
+//
+// The dots a title starts with are left out, because Finder hides such a file.
+func shortName(field string, units int) string {
+	return `[\s.]*(?P<` + field + `>[^\s.](?:[\U00010000-\U0010FFFF]|[\x00-\uFFFF]{1,2}){0,` + strconv.Itoa(units/2-1) + `})`
+}
+
 // outputTemplate names a file after its title and what was chosen for it.
 //
 // yt-dlp takes a file that already has the name for the one it was asked for,
@@ -122,7 +168,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 // that has its name. yt-dlp adds the language and always fetches the whole track,
 // so the section is spelled out here.
 func outputTemplate(request DownloadRequest) string {
-	name := "%(title)s [%(id)s]"
+	name := "%(" + titleField + "|Untitled)s [%(id)s]"
 	switch request.Mode {
 	case domain.MediaModeVideo:
 		name += " [" + videoChoice(request) + "]"
@@ -141,7 +187,7 @@ func outputTemplate(request DownloadRequest) string {
 
 func videoChoice(request DownloadRequest) string {
 	if manualVideo(request) {
-		return "format %(format_id)s"
+		return streamLabel(request)
 	}
 	const height = "%(height&{}p|video)s"
 	switch request.Container {
@@ -162,7 +208,7 @@ func audioChoice(request DownloadRequest) string {
 		choice = "audio"
 	}
 	if request.AudioFormatID != "" {
-		return "format %(format_id)s " + choice
+		return streamLabel(request) + " " + choice
 	}
 	return choice
 }

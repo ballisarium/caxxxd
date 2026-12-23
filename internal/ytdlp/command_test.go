@@ -1,6 +1,8 @@
 package ytdlp_test
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -103,8 +105,63 @@ func TestBuildSectionDownloadUsesTheTimeRangeAndDistinctOutputName(t *testing.T)
 	}
 
 	assertContainsSequence(t, args, "--download-sections", "*5:30-6:20")
-	assertContainsSequence(t, args, "-o", "%(title)s [%(id)s] [%(height&{}p|video)s%(requested_formats&| MKV)s] [330-380].%(ext)s")
+	assertContainsSequence(t, args, "-o", itemName+" [%(height&{}p|video)s%(requested_formats&| MKV)s] [330-380].%(ext)s")
 	assertLacks(t, args, "--force-keyframes-at-cuts")
+}
+
+// itemName is what every file name starts with.
+const itemName = "%(caxxxd_title|Untitled)s [%(id)s]"
+
+// shortTitle is the pattern that keeps the start of a title. It is for Python,
+// which has no other way to count the units macOS counts: a character outside the
+// basic plane takes two.
+func shortTitle(field, pairs string) string {
+	return `[\s.]*(?P<` + field + `>[^\s.](?:[\U00010000-\U0010FFFF]|[\x00-\uFFFF]{1,2}){0,` + pairs + `})`
+}
+
+func TestATitleIsMadeFitForAFileName(t *testing.T) {
+	// The title gives way. An ID cut short could be that of another file.
+	for name, test := range map[string]struct {
+		request ytdlp.DownloadRequest
+		pairs   string
+	}{
+		"a preset":              {ytdlp.DownloadRequest{Container: domain.VideoContainerMKV}, "49"},
+		"streams":               {ytdlp.DownloadRequest{VideoFormatID: "137", AudioFormatID: "251"}, "49"},
+		"a stream with a name":  {ytdlp.DownloadRequest{MuxedFormatID: strings.Repeat("x", 40)}, "33"},
+		"a long one of two":     {ytdlp.DownloadRequest{VideoFormatID: strings.Repeat("x", 100), AudioFormatID: "140"}, "9"},
+		"one with a whole tale": {ytdlp.DownloadRequest{MuxedFormatID: strings.Repeat("x", 170)}, "9"},
+	} {
+		request := test.request
+		request.URL, request.OutputDir, request.Mode = "https://example.test/video", "/tmp/out", domain.MediaModeVideo
+		args, err := ytdlp.BuildCommand(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "%(title)s:^" + shortTitle("caxxxd_title", test.pairs); !slices.Contains(args, want) {
+			t.Fatalf("%s: no %q in %q", name, want, args)
+		}
+		assertContainsSequence(t, args, "--parse-metadata", "%(id.45&long|)s %(title)s:^long "+shortTitle("caxxxd_title", "9"))
+	}
+}
+
+func TestALongFormatHasAShortNameOfItsOwn(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	named := regexp.MustCompile(` \[format [0-9a-f]{12} audio\]\.%\(ext\)s$`)
+	taken := map[string]bool{}
+	for _, id := range []string{long + "1", long + "2"} {
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: "https://example.test/video", OutputDir: "/tmp/out", Mode: domain.MediaModeAudio, AudioFormatID: id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContainsSequence(t, args, "-f", id)
+		name := args[slices.Index(args, "-o")+1]
+		if !named.MatchString(name) || taken[name] {
+			t.Fatalf("a format of %d characters is saved as %q, want a short name no other has", len(id), name)
+		}
+		taken[name] = true
+	}
 }
 
 func TestDownloadsOfOneVideoDoNotShareAFileName(t *testing.T) {
@@ -140,7 +197,7 @@ func TestDownloadsOfOneVideoDoNotShareAFileName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertContainsSequence(t, args, "-o", "%(title)s [%(id)s]"+test.want+".%(ext)s")
+		assertContainsSequence(t, args, "-o", itemName+test.want+".%(ext)s")
 		if taken[test.want] {
 			t.Fatalf("two downloads are saved as %q", test.want)
 		}
