@@ -77,6 +77,24 @@ func TestCapturedMediaUsesSameContextForMetadataAndDownload(t *testing.T) {
 	s.requireArgs("--config-locations", "/private/session/download.conf")
 }
 
+func TestACapturedLengthIsEnoughToClip(t *testing.T) {
+	capture := &fakeCapture{items: []browser.Candidate{{ID: 3, Kind: "MP3", Host: "media.example.test", Duration: 60}}}
+	s := newSession(t, script(
+		pick("Web page"), text("https://example.test/player"), pick("Separate browser"), pick("1 · MP3"),
+		pick("Choose a range"), text("10"), text("20"), pick("Use this clip"),
+		pick("Audio"), pick("Best source audio"), pick("Download"), pick("Quit"),
+	), func(o *app.Options) {
+		o.Client.Runner = stubRunner{payload: []byte(`{"id":"clip","title":"Browser media","extractor_key":"Generic",
+			"formats":[{"format_id":"0","ext":"mp3","vcodec":"none","acodec":"mp3"}]}`)}
+		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
+	})
+	s.prompter.autoSource, s.prompter.autoWholeVideo = false, false
+	s.run()
+
+	s.requireScripted()
+	s.requireArgs("--download-sections", "*0:10-0:20")
+}
+
 func TestClosedCaptureReturnsToSourceMenu(t *testing.T) {
 	capture := &fakeCapture{err: errors.New("browser closed")}
 	s := newSession(t, script(pick("Web page"), text("https://example.test/player"), pick("Separate browser"), pick("Quit")), func(o *app.Options) {

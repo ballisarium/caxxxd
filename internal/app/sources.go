@@ -231,6 +231,20 @@ func (a *App) askCapture(ctx context.Context) (stage, error) {
 	return a.fetchMetadata(ctx)
 }
 
+// capturedDuration is how long the browser said the selected resource is, or
+// zero when it did not say.
+func (a *App) capturedDuration() float64 {
+	if a.capture == nil {
+		return 0
+	}
+	for _, item := range a.capture.Candidates() {
+		if item.ID == a.captureID {
+			return item.Duration
+		}
+	}
+	return 0
+}
+
 func (a *App) closeCapture() error {
 	if a.capture == nil {
 		return nil

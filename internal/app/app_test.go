@@ -217,6 +217,19 @@ func TestSectionIsShownAndPassedToDownloader(t *testing.T) {
 	session.requireScripted()
 }
 
+func TestBackKeepsTheSectionGivenOnTheCommandLine(t *testing.T) {
+	session := newSession(t, script(
+		text(link), pick("‹ Back"),
+		text(link), pick("Video"), pick("Best available"), pick("MKV"), pick("Download"), pick("Quit"),
+	), func(options *app.Options) {
+		options.Section = &domain.TimeRange{Start: 30, End: 80}
+	}).run()
+
+	session.requireScripted()
+	session.requireNotAsked("Time range")
+	session.requireArgs("--download-sections", "*0:30-1:20")
+}
+
 func TestInteractiveWholeVideoKeepsTheFullDownload(t *testing.T) {
 	session := newSession(t, script(
 		text(link),

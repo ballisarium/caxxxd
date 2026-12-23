@@ -259,6 +259,11 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		)
 	}
 
+	if info.Duration <= 0 {
+		// A bare media file does not say how long it is. The player that was
+		// watched playing it did.
+		info.Duration = a.capturedDuration()
+	}
 	if a.options.Section != nil {
 		if err := a.options.Section.ValidateDuration(info.Duration); err != nil {
 			spinner.Fail("That time range is not valid")
@@ -356,6 +361,9 @@ func (a *App) askMode() (stage, error) {
 		a.clearManualSelection()
 		return stageSubtitleTrack, nil
 	default:
+		if a.sectionFixed {
+			return a.backFromRange(), nil
+		}
 		return stageRange, nil
 	}
 }
