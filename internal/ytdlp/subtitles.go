@@ -17,8 +17,11 @@ import (
 var (
 	srtBlockBreak = regexp.MustCompile(`\n[\t ]*\n+`)
 	srtTiming     = regexp.MustCompile(`^(\d+):(\d{2}):(\d{2})[,.](\d{3})[\t ]+-->[\t ]+(\d+):(\d{2}):(\d{2})[,.](\d{3})(?:[\t ].*)?$`)
-	subtitleTag   = regexp.MustCompile(`</?[[:alpha:]][^>]*>`)
 	assOverride   = regexp.MustCompile(`\{\\[^}]*\}`)
+
+	// subtitleTag matches what SRT and WebVTT style text with, and the times
+	// WebVTT puts between words. Anything else in angle brackets was said.
+	subtitleTag = regexp.MustCompile(`(?i)</?(?:b|i|u|s|c|v|font|lang|ruby|rt)(?:[.\s][^<>]*)?>|<(?:\d+:)?\d{2}:\d{2}[.,]\d{3}>`)
 )
 
 // TranscriptConverter turns one SRT subtitle file into atomic plain-text
@@ -89,14 +92,6 @@ func parseSRT(ctx context.Context, payload string) ([]subtitleCue, error) {
 				return nil, fmt.Errorf("subtitle cue %d has an invalid sequence number", blockIndex+1)
 			}
 		}
-		if timingIndex == len(lines)-1 {
-			return nil, fmt.Errorf("subtitle cue %d has no text", blockIndex+1)
-		}
-
-		text := cleanSubtitleText(lines[timingIndex+1:])
-		if text == "" {
-			return nil, fmt.Errorf("subtitle cue %d has no readable text", blockIndex+1)
-		}
 		start, err := srtSeconds(timing[1:5])
 		if err != nil {
 			return nil, fmt.Errorf("parse subtitle start time: %w", err)
@@ -108,7 +103,10 @@ func parseSRT(ctx context.Context, payload string) ([]subtitleCue, error) {
 		if end <= start {
 			return nil, fmt.Errorf("subtitle cue %d ends before it starts", blockIndex+1)
 		}
-		cues = append(cues, subtitleCue{start: start, end: end, text: text})
+		// Uploaded tracks clear the screen with a cue that has nothing in it.
+		if text := cleanSubtitleText(lines[timingIndex+1:]); text != "" {
+			cues = append(cues, subtitleCue{start: start, end: end, text: text})
+		}
 	}
 
 	if len(cues) == 0 {

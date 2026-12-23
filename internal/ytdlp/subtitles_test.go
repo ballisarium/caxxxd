@@ -148,6 +148,53 @@ func TestTranscriptConverterRemovesDecodedMarkupAndTerminalEscapes(t *testing.T)
 	}
 }
 
+func TestACueWithoutTextDoesNotCostTheTranscript(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "captions.srt")
+	destination := filepath.Join(dir, "captions.txt")
+	input := "1\n00:00:00,000 --> 00:00:01,000\nFirst\n\n" +
+		"2\n00:00:01,000 --> 00:00:02,000\n\n" +
+		"3\n00:00:02,000 --> 00:00:03,000\n<i></i>\n\n" +
+		"4\n00:00:03,000 --> 00:00:04,000\nLast\n"
+	if err := os.WriteFile(source, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (ytdlp.TranscriptConverter{}).Convert(context.Background(), source, destination, false, nil); err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	payload, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(payload) != "First\nLast\n" {
+		t.Fatalf("transcript = %q, want both spoken cues", payload)
+	}
+}
+
+func TestSpokenAngleBracketsStayInTheTranscript(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "captions.srt")
+	destination := filepath.Join(dir, "captions.txt")
+	input := "1\n00:00:00,000 --> 00:00:01,000\nUse &lt;div&gt; now\n\n" +
+		"2\n00:00:01,000 --> 00:00:02,000\nor <section> with <font color=\"#fff\"><b>care</b></font>\n\n" +
+		"3\n00:00:02,000 --> 00:00:03,000\n<v Anna>one<00:00:02.500><c.yellow> two</c></v>\n"
+	if err := os.WriteFile(source, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (ytdlp.TranscriptConverter{}).Convert(context.Background(), source, destination, false, nil); err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	payload, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Use <div> now\nor <section> with care\none two\n"; string(payload) != want {
+		t.Fatalf("transcript = %q, want %q", payload, want)
+	}
+}
+
 func TestCancelledConversionLeavesAnExistingTranscriptIntact(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "captions.srt")
