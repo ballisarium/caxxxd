@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pterm/pterm"
-
 	"github.com/ballisarium/caxxxd/internal/app"
 	"github.com/ballisarium/caxxxd/internal/config"
 	"github.com/ballisarium/caxxxd/internal/deps"
@@ -19,14 +17,6 @@ import (
 	"github.com/ballisarium/caxxxd/internal/ui"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
-
-// TestMain turns pterm's styling off for the whole package. The chrome is
-// asserted as plain text, and an animating spinner would otherwise write to
-// the same buffer the test reads from, from its own goroutine.
-func TestMain(m *testing.M) {
-	pterm.DisableStyling()
-	os.Exit(m.Run())
-}
 
 // stubRunner returns canned metadata instead of running yt-dlp.
 type stubRunner struct {

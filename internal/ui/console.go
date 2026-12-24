@@ -3,12 +3,12 @@ package ui
 import (
 	"bytes"
 	"io"
-	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
-	"github.com/pterm/pterm"
 	"golang.org/x/term"
 )
 
@@ -59,13 +59,17 @@ type Console struct {
 	drawing bool
 	columns int
 	rows    int
+
+	// typed is what was typed while the terminal was being asked about itself.
+	// The first prompt reads it ahead of the keyboard.
+	typed []byte
 }
 
 // NewConsole returns a Console drawing to out at the terminal's width.
 func NewConsole(out io.Writer) *Console {
 	terminal := isTerminal(out)
 	console := &Console{
-		theme: NewTheme(),
+		theme: Theme{},
 		out:   out,
 		// Both are the same question asked twice: is there a screen to draw
 		// on. A file keeps every frame an animation ever drew, so in one it
@@ -75,17 +79,6 @@ func NewConsole(out io.Writer) *Console {
 	}
 	console.measure()
 	return console
-}
-
-// MatchOutput adjusts styling to what out can actually show, and honours
-// NO_COLOR. Colour is for a screen: redirected into a file or a pipe, the same
-// run should read as plain text rather than as a transcript peppered with
-// escape codes. It affects pterm globally, so it belongs to the program's
-// start-up, not to a package that happens to draw.
-func MatchOutput(out *os.File) {
-	if _, quiet := os.LookupEnv("NO_COLOR"); quiet || !isTerminal(out) {
-		pterm.DisableStyling()
-	}
 }
 
 // Restore puts back whatever this program turned off on the terminal. It is
@@ -129,7 +122,8 @@ func (c *Console) Screen() {
 func (c *Console) measure() {
 	columns, rows, ok := c.terminalSize()
 	if !ok {
-		columns = pterm.GetTerminalWidth()
+		// What a file or a pipe is read at.
+		columns = 80
 	}
 	c.columns, c.rows = columns, rows
 	if !c.widthPinned {
@@ -202,6 +196,9 @@ func (c *Console) SetClearScreens(clears bool) { c.clears = clears }
 // SetAnimated overrides whether the live views redraw in place. Tests use it
 // to read what a spinner or a progress bar would have shown.
 func (c *Console) SetAnimated(animates bool) { c.animates = animates }
+
+// SetTheme replaces the colours. Without one, everything is plain text.
+func (c *Console) SetTheme(theme Theme) { c.theme = theme }
 
 // Theme exposes the palette for the few callers that colour their own text.
 func (c *Console) Theme() Theme { return c.theme }
@@ -323,9 +320,8 @@ func (c *Console) Heading(title, detail string) {
 
 // truncatePath shortens a path to width columns by dropping its front.
 //
-// The tail is measured in columns and taken rune by rune. Slicing by rune
-// count against a column budget reads before the start of the string as soon
-// as the path holds anything wider than one column.
+// The tail is measured in columns: a character can be two of them, or several
+// characters one.
 func truncatePath(path string, width int) string {
 	if width <= 0 {
 		return ""
@@ -337,17 +333,7 @@ func truncatePath(path string, width int) string {
 		return "…"
 	}
 
-	runes := []rune(pterm.RemoveColorFromString(path))
-	budget := width - 1
-	kept := len(runes)
-	for used := 0; kept > 0; kept-- {
-		size := runewidth.RuneWidth(runes[kept-1])
-		if used+size > budget {
-			break
-		}
-		used += size
-	}
-	return "…" + string(runes[kept:])
+	return measure.TruncateLeft(path, visibleWidth(path)-(width-1), "…")
 }
 
 // Panel draws a titled card the full width of the layout.
@@ -391,7 +377,7 @@ func fixedRows(rows []string) func() []string {
 
 // frame draws the card itself: a rounded border in accent, the title sitting
 // in the top edge, and the body padded one column in from each side.
-func (c *Console) frame(title string, accent pterm.RGB, body func() []string) {
+func (c *Console) frame(title string, accent Style, body func() []string) {
 	c.draw(func() {
 		inner := c.width - 4
 		title := truncateVisible(title, inner)
@@ -577,9 +563,21 @@ func (c *Console) showCursor() {
 	}
 }
 
+// measure counts terminal columns. The characters boxes and rules are made of
+// are one column wide in every terminal, but a Chinese, Japanese or Korean locale
+// makes runewidth count two for them.
+var measure = func() *runewidth.Condition {
+	condition := runewidth.NewCondition()
+	condition.EastAsianWidth = false
+	return condition
+}()
+
+// styleCode is what Style wraps text in.
+var styleCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 // visibleWidth is the number of terminal columns a styled string occupies.
 func visibleWidth(text string) int {
-	return runewidth.StringWidth(pterm.RemoveColorFromString(text))
+	return measure.StringWidth(styleCode.ReplaceAllString(text, ""))
 }
 
 // truncateVisible shortens styled text to width columns. Colour sequences are
@@ -592,30 +590,26 @@ func truncateVisible(text string, width int) string {
 		return text
 	}
 
-	var (
-		builder strings.Builder
-		used    int
-		inCode  bool
-	)
-	for _, character := range text {
-		switch {
-		case character == '\x1b':
-			inCode = true
-		case inCode:
-			if character == 'm' {
-				inCode = false
-			}
-		default:
-			size := runewidth.RuneWidth(character)
-			if used+size > width-1 {
-				builder.WriteString("…\x1b[0m")
-				return builder.String()
-			}
-			used += size
+	var shown strings.Builder
+	room, reset := width-1, ""
+	for text != "" {
+		plain, code := text, ""
+		if at := styleCode.FindStringIndex(text); at != nil {
+			plain, code, text = text[:at[0]], text[at[0]:at[1]], text[at[1]:]
+		} else {
+			text = ""
 		}
-		builder.WriteRune(character)
+		if measure.StringWidth(plain) > room {
+			shown.WriteString(measure.Truncate(plain, room, "") + "…" + reset)
+			return shown.String()
+		}
+		room -= measure.StringWidth(plain)
+		shown.WriteString(plain + code)
+		if code != "" {
+			reset = "\x1b[0m"
+		}
 	}
-	return builder.String()
+	return shown.String()
 }
 
 // wrap breaks text into lines of at most width columns, splitting on spaces. A
@@ -658,14 +652,12 @@ func wrap(text string, width int) []string {
 // breakWord cuts a word after width columns and returns both parts. The first
 // one holds a character at least, however narrow the line.
 func breakWord(word string, width int) (string, string) {
-	used := 0
-	for index, character := range word {
-		used += runewidth.RuneWidth(character)
-		if used > width && index > 0 {
-			return word[:index], word[index:]
-		}
+	row := measure.Truncate(word, width, "")
+	if row == "" {
+		_, size := utf8.DecodeRuneInString(word)
+		row = word[:size]
 	}
-	return word, ""
+	return row, word[len(row):]
 }
 
 func clamp(value, low, high int) int {

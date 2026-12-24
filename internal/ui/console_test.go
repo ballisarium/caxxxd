@@ -2,20 +2,10 @@ package ui
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/pterm/pterm"
 )
-
-// TestMain turns styling off so the chrome can be asserted as plain text.
-// The palette itself is checked directly, where the numbers are.
-func TestMain(m *testing.M) {
-	pterm.DisableStyling()
-	os.Exit(m.Run())
-}
 
 func newTestConsole(t *testing.T) (*Console, *bytes.Buffer) {
 	t.Helper()
@@ -27,32 +17,6 @@ func newTestConsole(t *testing.T) (*Console, *bytes.Buffer) {
 	// Most tests here are about what they would have drawn.
 	console.SetAnimated(true)
 	return console, output
-}
-
-func TestThemeIsBuiltOnInternationalKleinBlue(t *testing.T) {
-	theme := NewTheme()
-
-	if theme.Klein.R != 0 || theme.Klein.G != 47 || theme.Klein.B != 167 {
-		t.Fatalf("primary accent = rgb(%d, %d, %d), want International Klein Blue rgb(0, 47, 167)",
-			theme.Klein.R, theme.Klein.G, theme.Klein.B)
-	}
-}
-
-func TestTheAccentsAreAllTheSameBlue(t *testing.T) {
-	theme := NewTheme()
-
-	// Every accent is Klein lifted for legibility, so blue stays the dominant
-	// channel in all of them.
-	for name, colour := range map[string]pterm.RGB{
-		"Klein": theme.Klein,
-		"Lift":  theme.Lift,
-		"Glow":  theme.Glow,
-		"Mist":  theme.Mist,
-	} {
-		if colour.B <= colour.R || colour.B <= colour.G {
-			t.Fatalf("%s is rgb(%d, %d, %d), which is not a blue", name, colour.R, colour.G, colour.B)
-		}
-	}
 }
 
 func TestConsoleWidthIsClamped(t *testing.T) {

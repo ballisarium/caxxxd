@@ -53,7 +53,7 @@ func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) 
 	editor := term.NewTerminal(readWriter{
 		// The prefill is fed in ahead of the keyboard, which is what makes it
 		// an editable answer rather than a label the user has to retype.
-		reader: io.MultiReader(strings.NewReader(initial), newPromptReader(in)),
+		reader: io.MultiReader(strings.NewReader(initial), c.promptReader(in)),
 		writer: c.out,
 	}, prompt)
 
@@ -163,6 +163,10 @@ func (r interruptReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if bytes.IndexByte(p[:n], '\x03') >= 0 {
 		return 0, io.EOF
+	}
+	if bytes.Contains(p[:n], []byte("\x1b]11;")) {
+		// A slow terminal answered after it was given up on. Nobody typed that.
+		n = copy(p, backgroundReply.ReplaceAll(p[:n], nil))
 	}
 	return n, err
 }

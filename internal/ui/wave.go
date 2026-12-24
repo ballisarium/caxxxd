@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"golang.org/x/term"
-
-	"github.com/pterm/pterm"
 )
 
 // The wave is caxxxd's one piece of decoration: a sea of ASCII in Klein blue.
@@ -122,7 +120,7 @@ func (c *Console) waveFrame(band *wave, seconds, lit float64) []string {
 		var (
 			line    strings.Builder
 			run     strings.Builder
-			current pterm.RGB
+			current Style
 		)
 		for x := range c.width {
 			character, colour := byte(' '), current
@@ -154,7 +152,7 @@ func (c *Console) waveFrame(band *wave, seconds, lit float64) []string {
 	return lines
 }
 
-func paint(colour pterm.RGB, text string) string {
+func paint(colour Style, text string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
@@ -187,7 +185,7 @@ func (c *Console) swells(band *wave, x, t float64) [3]float64 {
 // water is one cell of the sea: the nearest layer it lies in, drawn denser
 // toward the crest. How much of the cell the crest covers picks its character,
 // so the surface moves by less than a row at a time.
-func (c *Console) water(swells [3]float64, y float64) (byte, pterm.RGB) {
+func (c *Console) water(swells [3]float64, y float64) (byte, Style) {
 	back, middle, front := y+1-swells[0], y+1-swells[1], y+1-swells[2]
 	crest := func(ramp string, depth float64) byte {
 		return ramp[min(int(depth*float64(len(ramp))), len(ramp)-1)]
@@ -202,15 +200,15 @@ func (c *Console) water(swells [3]float64, y float64) (byte, pterm.RGB) {
 	case front > 0:
 		return crest(".:-=+*#", front), c.theme.Mist
 	case middle > 1:
-		return '-', c.theme.Klein
+		return '-', c.theme.Deep
 	case middle > 0:
 		return crest(".:-=+", middle), c.theme.Glow
 	case back > 1:
-		return '.', c.theme.Klein
+		return '.', c.theme.Deep
 	case back > 0:
 		return crest(".:-", back), c.theme.Lift
 	default:
-		return ' ', c.theme.Klein
+		return ' ', c.theme.Deep
 	}
 }
 

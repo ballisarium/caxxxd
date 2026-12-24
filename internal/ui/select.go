@@ -138,7 +138,8 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 	query := ""
 	pasting := false
 	var pasted strings.Builder
-	reader := bufio.NewReader(newPromptReader(in))
+	early := len(c.typed) > 0
+	reader := bufio.NewReader(c.promptReader(in))
 	needsDraw := true
 	// replace puts other items in place, staying on the selected one.
 	replace := func(updated []MenuItem) {
@@ -183,7 +184,7 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 			if err != nil {
 				return "", err
 			}
-			if !ready {
+			if !ready && !early {
 				if moving {
 					c.drawWave(c.hero, time.Since(opened).Seconds(), 1)
 				}
@@ -203,6 +204,7 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 			}
 		}
 
+		early = false
 		key, err := readMenuKey(reader)
 		if err != nil {
 			return "", err

@@ -2,12 +2,12 @@ package ui
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // ErrBack cancels the current prompt without ending the session.
@@ -22,8 +22,12 @@ type promptReader struct {
 	sequence string
 }
 
-func newPromptReader(in *os.File) *promptReader {
-	return &promptReader{in: in, reader: bufio.NewReader(interruptReader{in})}
+// promptReader reads keys for one prompt. The first one starts with what was
+// typed before there was anything to answer.
+func (c *Console) promptReader(in *os.File) *promptReader {
+	keys := io.MultiReader(bytes.NewReader(c.typed), in)
+	c.typed = nil
+	return &promptReader{in: in, reader: bufio.NewReader(interruptReader{keys})}
 }
 
 func (r *promptReader) Read(p []byte) (int, error) {
@@ -79,22 +83,5 @@ func waitPromptInput(in *os.File, reader *bufio.Reader, timeout int) (bool, erro
 	if reader.Buffered() > 0 {
 		return true, nil
 	}
-	// Not poll: on macOS it refuses /dev/tty, which is what standard input is
-	// when a script hands the terminal over with "caxxxd </dev/tty".
-	descriptor := int(in.Fd())
-	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return false, nil
-		}
-		var readable unix.FdSet
-		readable.Set(descriptor)
-		wait := unix.NsecToTimeval(remaining.Nanoseconds())
-		ready, err := unix.Select(descriptor+1, &readable, nil, nil, &wait)
-		if err == unix.EINTR {
-			continue
-		}
-		return ready > 0, err
-	}
+	return waitReadable(in, time.Duration(timeout)*time.Millisecond)
 }

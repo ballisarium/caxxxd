@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pterm/pterm"
-
 	"github.com/ballisarium/caxxxd/internal/app"
 	"github.com/ballisarium/caxxxd/internal/config"
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -75,12 +73,11 @@ func TestUXDemo(t *testing.T) {
 	if os.Getenv("CAXXXD_UX_DEMO") == "" {
 		t.Skip("set CAXXXD_UX_DEMO=1 to draw the flow")
 	}
-	pterm.EnableStyling()
-	defer pterm.DisableStyling()
 
 	dir := t.TempDir()
 	console := ui.NewConsole(os.Stdout)
 	console.SetClearScreens(true)
+	console.MatchTerminal(os.Stdin)
 
 	session := app.New(app.Options{
 		InitialURL:  "https://www.youtube.com/watch?v=h0dRXiGf9nU",

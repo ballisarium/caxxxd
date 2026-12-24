@@ -3,8 +3,6 @@ package ui
 import (
 	"fmt"
 	"strings"
-
-	"github.com/mattn/go-runewidth"
 )
 
 // FormatBytes renders a size with IEC units. An unknown size renders as "?".
@@ -90,7 +88,7 @@ func FormatDuration(seconds float64) string {
 // Pad right-pads text to width terminal columns. Go's %-*s pads by bytes, so a
 // cell holding "—" or "…" would come out short and skew a whole table.
 func Pad(text string, width int) string {
-	gap := width - runewidth.StringWidth(text)
+	gap := width - measure.StringWidth(text)
 	if gap <= 0 {
 		return text
 	}
@@ -119,11 +117,11 @@ func Truncate(text string, width int) string {
 	switch {
 	case width <= 0:
 		return ""
-	case runewidth.StringWidth(text) <= width:
+	case measure.StringWidth(text) <= width:
 		return text
 	case width == 1:
 		return "…"
 	default:
-		return runewidth.Truncate(text, width, "…")
+		return measure.Truncate(text, width, "…")
 	}
 }

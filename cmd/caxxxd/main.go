@@ -108,9 +108,9 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 
 // run builds the real services and starts the interface.
 func run(initialURL string, section *domain.TimeRange, cookies bool) error {
-	ui.MatchOutput(os.Stdout)
 	console := ui.NewConsole(os.Stdout)
 	defer console.Restore()
+	console.MatchTerminal(os.Stdin)
 
 	session := app.New(app.Options{
 		ConfigureCookies: cookies,
