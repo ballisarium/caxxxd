@@ -14,6 +14,7 @@ const (
 	EventProgress EventKind = iota
 	EventPostProcess
 	EventCompletedFile
+	EventCover
 	EventItem
 )
 
@@ -59,7 +60,10 @@ func (p Progress) Fraction() float64 {
 type Event struct {
 	Kind     EventKind
 	Progress Progress
+	// Stage is what a step of post-processing does, such as "started", and Step
+	// its name.
 	Stage    string
+	Step     string
 	FilePath string
 	Item     Item
 }
@@ -67,9 +71,16 @@ type Event struct {
 // Item is the entry of a playlist that is about to be downloaded. Index counts
 // from one. Total is zero when yt-dlp does not know it.
 type Item struct {
-	Index   int
-	Total   int
-	Title   string
+	Index int
+	Total int
+	// Position is the place in the list, which stays the same when only a part of
+	// the list is downloaded.
+	Position int
+	ID       string
+	Site     string
+	Title    string
+	// List is the name of the list it is in, which can be one inside another.
+	List    string
 	Preview bool
 }
 
@@ -77,16 +88,22 @@ type Item struct {
 // with a line break cannot pass for another marker.
 func parseItem(payload string) (Item, error) {
 	var raw struct {
-		Index    int    `json:"playlist_autonumber"`
-		Total    int    `json:"n_entries"`
-		FormatID string `json:"format_id"`
-		Title    string `json:"title"`
+		Index    int             `json:"playlist_autonumber"`
+		Position int             `json:"playlist_index"`
+		Total    int             `json:"n_entries"`
+		List     string          `json:"playlist_title"`
+		FormatID string          `json:"format_id"`
+		ID       json.RawMessage `json:"id"`
+		Site     string          `json:"extractor_key"`
+		Title    string          `json:"title"`
 	}
-	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
+	if err := decode([]byte(payload), &raw); err != nil {
 		return Item{}, err
 	}
 	return Item{
-		Index: raw.Index, Total: raw.Total, Title: sanitize(raw.Title), Preview: previewID.MatchString(raw.FormatID),
+		Index: raw.Index, Position: raw.Position, Total: raw.Total,
+		ID: idText(raw.ID), Site: raw.Site, Title: sanitize(raw.Title), List: sanitize(raw.List),
+		Preview: previewID.MatchString(raw.FormatID),
 	}, nil
 }
 
@@ -113,9 +130,14 @@ func ParseOutputLine(line string) (Event, bool) {
 			},
 		}, true
 	case strings.HasPrefix(line, postProcessMarker):
-		return Event{Kind: EventPostProcess, Stage: strings.TrimPrefix(line, postProcessMarker)}, true
+		stage, step, _ := strings.Cut(strings.TrimPrefix(line, postProcessMarker), "\t")
+		return Event{Kind: EventPostProcess, Stage: stage, Step: step}, true
 	case strings.HasPrefix(line, fileMarker):
-		return Event{Kind: EventCompletedFile, FilePath: sanitize(strings.TrimPrefix(line, fileMarker))}, true
+		return pathEvent(EventCompletedFile, strings.TrimPrefix(line, fileMarker))
+	case strings.HasPrefix(line, coverMarker):
+		// Without a path it says that there is no picture.
+		event, _ := pathEvent(EventCover, strings.TrimPrefix(line, coverMarker))
+		return event, true
 	case strings.HasPrefix(line, itemMarker):
 		item, err := parseItem(strings.TrimPrefix(line, itemMarker))
 		if err != nil {
@@ -125,6 +147,16 @@ func ParseOutputLine(line string) (Event, bool) {
 	default:
 		return Event{}, false
 	}
+}
+
+// pathEvent reads a path, which comes as a JSON string. It is kept to the letter,
+// because it has to find the file: whatever draws it has to clean it first.
+func pathEvent(kind EventKind, payload string) (Event, bool) {
+	var path string
+	if err := json.Unmarshal([]byte(payload), &path); err != nil || path == "NA" {
+		path = ""
+	}
+	return Event{Kind: kind, FilePath: path}, path != ""
 }
 
 // parseInt treats missing and malformed values as zero: a bad progress sample

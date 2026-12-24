@@ -5,9 +5,21 @@ package ytdlp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// decode reads what yt-dlp says. A site can put anything into a field, and one
+// that makes no sense is left out rather than taking the rest down with it.
+func decode(payload []byte, into any) error {
+	err := json.Unmarshal(payload, into)
+	var mismatch *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &mismatch) {
+		return fmt.Errorf("decode metadata: %w", err)
+	}
+	return nil
+}
 
 // RawInfo mirrors the subset of `yt-dlp --dump-single-json` caxxxd needs.
 type RawInfo struct {
@@ -24,6 +36,12 @@ type RawInfo struct {
 	Duration          float64                  `json:"duration"`
 	WebpageURL        string                   `json:"webpage_url"`
 	Thumbnail         string                   `json:"thumbnail"`
+	Thumbnails        []RawThumbnail           `json:"thumbnails"`
+	LiveStatus        string                   `json:"live_status"`
+	IsLive            bool                     `json:"is_live"`
+	StartTime         float64                  `json:"start_time"`
+	Artist            string                   `json:"artist"`
+	Album             string                   `json:"album"`
 	Formats           []RawFormat              `json:"formats"`
 	Subtitles         map[string][]RawSubtitle `json:"subtitles"`
 	AutomaticCaptions map[string][]RawSubtitle `json:"automatic_captions"`
@@ -40,9 +58,37 @@ type rawItem struct {
 	Type  string `json:"_type"`
 	IEKey string `json:"ie_key"`
 	// ID is a number on some sites.
-	ID       json.RawMessage `json:"id"`
-	position int
-	payload  json.RawMessage
+	ID           json.RawMessage `json:"id"`
+	Title        string          `json:"title"`
+	ExtractorKey string          `json:"extractor_key"`
+	Duration     float64         `json:"duration"`
+	position     int
+	payload      json.RawMessage
+}
+
+// idText reads an ID, which some sites write as a number.
+func idText(raw json.RawMessage) string {
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		id = string(raw)
+	}
+	if id == "null" {
+		return ""
+	}
+	return id
+}
+
+// entry is what is known of an item before it is opened.
+func (r rawItem) entry() Entry {
+	site := r.IEKey
+	if site == "" {
+		site = r.ExtractorKey
+	}
+	title := sanitize(r.Title)
+	return Entry{
+		Position: r.position, ID: idText(r.ID), Site: site, Title: title, Duration: r.Duration,
+		Gone: title == "[Private video]" || title == "[Deleted video]",
+	}
 }
 
 // within says how to ask yt-dlp for this one item of the list. It checks the ID
@@ -50,11 +96,7 @@ type rawItem struct {
 // to go by.
 func (r rawItem) within(opened string) ListItem {
 	item := ListItem{Position: r.position}
-	var id string
-	if err := json.Unmarshal(r.ID, &id); err != nil {
-		id = string(r.ID)
-	}
-	if id == opened {
+	if idText(r.ID) == opened {
 		item.ID = opened
 	}
 	return item
@@ -72,8 +114,8 @@ func (r rawItem) opened() bool {
 func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 	for index, payload := range r.Entries {
 		item := &rawItem{position: index + 1, payload: payload}
-		if err := json.Unmarshal(payload, &item); err != nil {
-			return nil, false, fmt.Errorf("decode metadata: %w", err)
+		if err := decode(payload, &item); err != nil {
+			return nil, false, err
 		}
 		if item == nil {
 			continue
@@ -86,10 +128,8 @@ func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 
 func (r rawItem) info() (RawInfo, error) {
 	var raw RawInfo
-	if err := json.Unmarshal(r.payload, &raw); err != nil {
-		return RawInfo{}, fmt.Errorf("decode metadata: %w", err)
-	}
-	return raw, nil
+	err := decode(r.payload, &raw)
+	return raw, err
 }
 
 // site names the site of a list. Its extractor is called after the kind of page
@@ -109,6 +149,12 @@ func (r RawInfo) author() string {
 	return r.Channel
 }
 
+// RawThumbnail is an image a site gives with an item, without its address.
+type RawThumbnail struct {
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
 // RawSubtitle is deliberately limited to public display metadata. Subtitle
 // URLs can be signed credentials and must never leave yt-dlp's JSON payload.
 type RawSubtitle struct {
@@ -116,21 +162,25 @@ type RawSubtitle struct {
 	Name      string `json:"name"`
 }
 
-// RawFormat mirrors one entry of the JSON `formats` array.
+// RawFormat mirrors one entry of the JSON `formats` array. Whole numbers are read
+// as fractions, because some sites write them as such.
 type RawFormat struct {
 	ID              string  `json:"format_id"`
 	Extension       string  `json:"ext"`
-	Width           int     `json:"width"`
-	Height          int     `json:"height"`
+	Width           float64 `json:"width"`
+	Height          float64 `json:"height"`
 	FPS             float64 `json:"fps"`
+	DynamicRange    string  `json:"dynamic_range"`
 	VideoCodec      string  `json:"vcodec"`
 	AudioCodec      string  `json:"acodec"`
+	Language        string  `json:"language"`
 	TotalBitrate    float64 `json:"tbr"`
 	VideoBitrate    float64 `json:"vbr"`
 	AudioBitrate    float64 `json:"abr"`
-	AudioSampleRate int     `json:"asr"`
-	FileSize        int64   `json:"filesize"`
-	ApproxFileSize  int64   `json:"filesize_approx"`
+	AudioSampleRate float64 `json:"asr"`
+	AudioChannels   float64 `json:"audio_channels"`
+	FileSize        float64 `json:"filesize"`
+	ApproxFileSize  float64 `json:"filesize_approx"`
 }
 
 // MediaInfo is the normalized description of one media item or of a playlist. A
@@ -146,6 +196,17 @@ type MediaInfo struct {
 	Formats      []Format
 	Subtitles    []SubtitleTrack
 
+	// Live means the item is still being broadcast, so it has no end yet.
+	Live bool
+	// StartTime is the moment the link points at, in seconds.
+	StartTime float64
+	// Artist and Album are set when the site names them. The uploader is not
+	// taken for the artist.
+	Artist string
+	Album  string
+	// Cover is the best image the site gives, when there is one.
+	Cover Cover
+
 	// SoundOnly means there is no picture to be had. For a playlist it is a guess
 	// from the site or from the first item.
 	SoundOnly bool
@@ -155,9 +216,30 @@ type MediaInfo struct {
 	// them may be playlists themselves, with a number of their own.
 	Items  int
 	Nested bool
+	// Entries are the items as the list names them.
+	Entries []Entry
 
 	// ListItem is set for a single item whose link is that of a list.
 	ListItem ListItem
+}
+
+// Entry is an item of a list that has not been opened.
+type Entry struct {
+	Position int
+	ID       string
+	Site     string
+	Title    string
+	Duration float64
+	// Gone means the list itself says the item cannot be had any more.
+	Gone bool
+}
+
+// Cover is an image that comes with an item. The size is zero when the site does
+// not say.
+type Cover struct {
+	Found  bool
+	Width  int
+	Height int
 }
 
 // ListItem picks one item out of the list a link stands for. The list can grow

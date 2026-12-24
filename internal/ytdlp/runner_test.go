@@ -58,7 +58,7 @@ func TestDownloaderStreamsStructuredEvents(t *testing.T) {
 printf '[youtube] abc123: Downloading webpage\n'
 printf '__CAXXXD_PROGRESS__downloading\t50\t100\tNA\t25\t2\n'
 printf '__CAXXXD_POSTPROCESS__started\n'
-printf '__CAXXXD_FILE__/tmp/output.mkv\n'
+printf '__CAXXXD_FILE__"/tmp/output.mkv"\n'
 printf 'WARNING: something cosmetic\n' >&2
 `)
 

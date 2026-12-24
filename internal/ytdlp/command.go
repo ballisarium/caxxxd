@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,15 +18,21 @@ const (
 	progressMarker    = "__CAXXXD_PROGRESS__"
 	postProcessMarker = "__CAXXXD_POSTPROCESS__"
 	fileMarker        = "__CAXXXD_FILE__"
+	coverMarker       = "__CAXXXD_COVER__"
 	itemMarker        = "__CAXXXD_ITEM__"
 )
 
 // DownloadRequest is a fully resolved download: what to fetch, how, and where.
 // Manual selections take precedence over the preset fields.
 type DownloadRequest struct {
-	ConfigFile        string
-	CookieBrowser     string
-	URL               string
+	ConfigFile    string
+	CookieBrowser string
+	URL           string
+	// ID and Site are what the lookup called the item and its extractor.
+	ID   string
+	Site string
+	// Streams are those the choice below comes down to, as far as the lookup says.
+	Streams           []Format
 	Mode              domain.MediaMode
 	MaxHeight         int
 	Container         domain.VideoContainer
@@ -36,11 +43,17 @@ type DownloadRequest struct {
 	MuxedFormatID     string
 	SubtitleLanguage  string
 	SubtitleAutomatic bool
+	Cover             domain.CoverUse
 	Section           *domain.TimeRange
 	// Playlist downloads every item the link stands for. What is chosen for them
 	// has to make sense for any item, which leaves out a time range, a stream
 	// picked by hand, and a subtitle track.
 	Playlist bool
+	// Items are the entries of the list to download, or nothing for all of them. A
+	// list of lists would apply them to each list in it.
+	Items []int
+	// Archive is a file that names the items yt-dlp has to leave out.
+	Archive string
 	// ListItem downloads one item when the link stands for a list.
 	ListItem ListItem
 }
@@ -80,6 +93,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		// not say what it made.
 		"--concat-playlist", "never",
 		"--abort-on-unavailable-fragments",
+		// A cover that cannot be put in must not take the file with it. What failed
+		// is told by the steps that began and did not finish.
+		"--ignore-errors",
 		"--continue", "--part",
 		"--retries", "5", "--fragment-retries", "5",
 		"--retry-sleep", "http:linear=1:5",
@@ -89,8 +105,8 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--progress-delta", "0.2",
 		"--output-na-placeholder", "NA",
 		"--progress-template", "download:"+progressMarker+"%(progress.status)s\t%(progress.downloaded_bytes)s\t%(progress.total_bytes)s\t%(progress.total_bytes_estimate)s\t%(progress.speed)s\t%(progress.eta)s",
-		"--progress-template", "postprocess:"+postProcessMarker+"%(progress.status)s",
-		"--print", "after_move:"+fileMarker+"%(filepath)s",
+		"--progress-template", "postprocess:"+postProcessMarker+"%(progress.status)s\t%(progress.postprocessor)s",
+		"--print", "after_move:"+fileMarker+"%(filepath)j",
 		"-P", request.OutputDir,
 		"-o", outputTemplate(request),
 		"--parse-metadata", "%(title)s:^"+shortName(titleField, titleRoom(request)),
@@ -98,16 +114,32 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--parse-metadata", "%(id.45&long|)s %(title)s:^long "+shortName(titleField, leastTitle),
 	)
 	if sectionDownload {
-		args = append(args, "--download-sections", request.Section.Selector())
+		// The chapters are those of the whole item, at times a clip does not have.
+		args = append(args, "--download-sections", request.Section.Selector(), "--no-embed-chapters")
+	}
+	if request.anonymous() {
+		// Two addresses that end in "/video.mp4" have one title and one ID, and the
+		// second file would be taken for the first.
+		field := "id"
+		if request.Playlist {
+			field = "playlist_id"
+		}
+		args = append(args, "--parse-metadata", "id-"+request.itemID()+":^id-(?P<"+field+">.+)$")
 	}
 	switch {
 	case request.Playlist:
+		if len(request.Items) > 0 {
+			args = append(args, "--playlist-items", itemRanges(request.Items))
+		}
+		if request.Archive != "" {
+			args = append(args, "--download-archive", request.Archive)
+		}
 		args = append(args,
 			"--parse-metadata", "%(playlist_title|)s:^"+shortName(listField, mostTitle),
 			"--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortName(listField, leastTitle),
-			"--print", "before_dl:"+itemMarker+"%(.{playlist_autonumber,n_entries,format_id,title})j",
+			"--print", "before_dl:"+itemMarker+"%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title})j",
 		)
-	case request.ListItem.ID != "":
+	case request.ListItem.ID != "" && !request.anonymous():
 		id := strings.NewReplacer("&", `\&`, "'", `\'`).Replace(request.ListItem.ID)
 		args = append(args, "--match-filters", "id = '"+id+"'")
 	case request.ListItem.Position > 0:
@@ -133,6 +165,10 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 			return nil, err
 		}
 		args = append(args, subtitleArgs...)
+	case domain.MediaModeCover:
+		args = append(args, "--skip-download", "--ignore-no-formats-error", "--write-thumbnail",
+			"--print", "after_video:"+coverMarker+coverPath)
+		args = append(args, imageArgs("png>png/jpg")...)
 	default:
 		return nil, fmt.Errorf("unsupported media mode %q", request.Mode)
 	}
@@ -140,11 +176,54 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	return append(args, request.URL), nil
 }
 
+// anonymous reports whether the item has no page of its own that yt-dlp knows. Its
+// title and ID are then the last part of the address.
+func (request DownloadRequest) anonymous() bool {
+	return request.Site == "Generic" && request.ConfigFile == ""
+}
+
+// itemID is the ID the files are named after.
+func (request DownloadRequest) itemID() string {
+	if request.anonymous() {
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(request.URL)))[:12]
+	}
+	return request.ID
+}
+
+// soundCodec is what the site calls the sound that is taken, or nothing.
+func (request DownloadRequest) soundCodec() string {
+	for _, stream := range request.Streams {
+		if codecNamed(stream.AudioCodec) {
+			return stream.AudioCodec
+		}
+	}
+	return ""
+}
+
+// itemRanges writes numbers the way yt-dlp reads them: "1-3,9".
+func itemRanges(items []int) string {
+	items = slices.Compact(slices.Sorted(slices.Values(items)))
+	var ranges []string
+	for start := 0; start < len(items); {
+		end := start
+		for end+1 < len(items) && items[end+1] == items[end]+1 {
+			end++
+		}
+		text := strconv.Itoa(items[start])
+		if end > start {
+			text += "-" + strconv.Itoa(items[end])
+		}
+		ranges, start = append(ranges, text), end+1
+	}
+	return strings.Join(ranges, ",")
+}
+
 // What yt-dlp is told to call the parts of a file name that are made from what a
 // site says.
 const (
 	titleField   = "caxxxd_title"
 	listField    = "caxxxd_list"
+	linesField   = "caxxxd_lines"
 	previewField = "caxxxd_preview"
 )
 
@@ -209,6 +288,8 @@ func outputTemplate(request DownloadRequest) string {
 		if request.SubtitleAutomatic {
 			name += " [automatic]"
 		}
+	case domain.MediaModeCover:
+		name += " [cover]"
 	}
 	if request.Section != nil {
 		name += fmt.Sprintf(" [%d-%d]", request.Section.Start, request.Section.End)
@@ -227,7 +308,7 @@ func videoChoice(request DownloadRequest) string {
 	if manualVideo(request) {
 		return streamLabel(request)
 	}
-	const height = "%(height&{}p|video)s"
+	const height = "%(" + linesField + "&{}p|video)s"
 	switch request.Container {
 	case domain.VideoContainerMP4H264:
 		return height + " H.264"
@@ -284,13 +365,14 @@ func buildVideoArgs(request DownloadRequest) ([]string, error) {
 
 		args := []string{"-f", selector}
 		if request.Container == "" {
-			return args, nil
+			return append(args, tagArgs("")...), nil
 		}
 		container, err := containerName(request.Container)
 		if err != nil {
 			return nil, err
 		}
-		return append(args, "--merge-output-format", container, "--remux-video", container), nil
+		args = append(args, "--merge-output-format", container, "--remux-video", container)
+		return append(args, tagArgs(container)...), nil
 	}
 
 	container := request.Container
@@ -302,12 +384,22 @@ func buildVideoArgs(request DownloadRequest) ([]string, error) {
 		return nil, err
 	}
 
-	return []string{
-		"-f", presetVideoSelector(container, request.MaxHeight),
+	args := append(linesArgs(),
+		"-f", presetVideoSelector(container, request.MaxHeight, request.Playlist),
 		"--merge-output-format", name,
 		// The merge option alone does nothing for an already combined stream.
 		"--remux-video", name,
-	}, nil
+	)
+	return append(args, tagArgs(name)...), nil
+}
+
+// linesArgs names a picture by its shorter side, like the menu does: a video filmed
+// upright in 1080x1920 is one of 1080p.
+func linesArgs() []string {
+	return []string{
+		"--parse-metadata", "video:%(height|)s:^(?P<" + linesField + `>[1-9]\d*)$`,
+		"--parse-metadata", "video:%(aspect_ratio|)s|%(width|)s:^0[.]\\d+\\|(?P<" + linesField + `>[1-9]\d*)$`,
+	}
 }
 
 func manualVideoSelector(request DownloadRequest) (string, error) {
@@ -339,36 +431,93 @@ func buildAudioArgs(request DownloadRequest) ([]string, error) {
 		return nil, errors.New("audio downloads cannot use a video stream selection")
 	}
 
-	selector := "ba/b"
-	if request.AudioFormatID != "" {
-		selector = request.AudioFormatID
-	}
-
 	format := request.AudioFormat
 	if format == "" {
 		format = domain.AudioFormatSource
 	}
-
-	// "source" means "keep whatever the site served"; yt-dlp spells that "best".
-	name := string(format)
-	if format == domain.AudioFormatSource {
-		name = "best"
+	selector := presetAudioSelector(format)
+	if request.AudioFormatID != "" {
+		selector = request.AudioFormatID
 	}
 
 	args := []string{
 		"--parse-metadata", "video:%(format_id)s:(?P<" + previewField + `>_preview)(?:-[0-9]+)?$`,
-		"-f", selector, "-x", "--audio-format", name,
+		"-f", selector,
 	}
+	conversion, err := conversionArgs(format, request.soundCodec())
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, conversion...)
+	args = append(args, tagArgs(tagContainer(format))...)
+	return append(args, coverArgs(request.Cover, format)...), nil
+}
+
+// conversionArgs makes a sound file out of what was downloaded. codec is what the
+// site calls the sound that is taken, or nothing where that is not known.
+func conversionArgs(format domain.AudioFormat, codec string) ([]string, error) {
+	source := Format{AudioCodec: codec}
 	switch format {
+	case domain.AudioFormatSource:
+		if !extractable(codec) {
+			// yt-dlp would make a small MP3 out of any other codec.
+			return []string{"--remux-video", "mka", "--ppa", "VideoRemuxer+ffmpeg_o:-vn"}, nil
+		}
+		// "best" means as it is. The quality counts only for a codec nobody named.
+		return []string{"-x", "--audio-format", "best", "--audio-quality", "0"}, nil
 	case domain.AudioFormatMP3:
-		args = append(args, "--audio-quality", "0")
+		return []string{"-x", "--audio-format", "mp3", "--audio-quality", "0"}, nil
+	case domain.AudioFormatOpus:
+		// The encoder's own choice of 96k is low for stereo.
+		args := []string{"-x", "--audio-format", "opus", "--audio-quality", "160K"}
+		if codec != "" && !isOpus.holds(source) {
+			// It refuses the way Dolby orders six channels.
+			args = append(args, "--ppa", "ExtractAudio+ffmpeg_o:-af aformat=channel_layouts=7.1|5.1|stereo|mono")
+		}
+		return args, nil
 	case domain.AudioFormatWAV:
-		// WAV carries no cover art, so thumbnail embedding is skipped.
-		return append(args, "--embed-metadata"), nil
-	case domain.AudioFormatSource, domain.AudioFormatOpus, domain.AudioFormatM4A, domain.AudioFormatFLAC:
+		args := []string{"-x", "--audio-format", "wav"}
+		if codec != "" && isLossless.holds(source) {
+			// 16 bits would cut a recording of 24 short.
+			args = append(args, "--ppa", "ExtractAudio+ffmpeg_o:-c:a pcm_s24le")
+		}
+		return args, nil
+	case domain.AudioFormatM4A, domain.AudioFormatFLAC:
+		return []string{"-x", "--audio-format", string(format)}, nil
 	default:
 		return nil, fmt.Errorf("unsupported audio format %q", format)
 	}
+}
 
-	return append(args, "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"), nil
+// coverPath is where yt-dlp has put the picture. It tries the best one first and
+// drops those that would not load, so the one it saved is the last of the list.
+const coverPath = "%(thumbnails.-1.filepath)j"
+
+// coverArgs puts the picture into the sound file, next to it, or both. One that
+// does not load costs a warning and never the sound.
+func coverArgs(use domain.CoverUse, format domain.AudioFormat) []string {
+	var args []string
+	if use != domain.CoverNone && format != domain.AudioFormatWAV {
+		// WAV has no place for a picture.
+		args = append(args, "--embed-thumbnail")
+	}
+	if use == domain.CoverBoth {
+		args = append(args, "--write-thumbnail")
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	args = append(args, "--print", "after_move:"+coverMarker+coverPath)
+	// A PNG can be too large for a FLAC file, and players differ in what they show.
+	return append(args, imageArgs("jpg")...)
+}
+
+// imageArgs turns the picture into a format every player and Finder can show. One
+// that has it already is not touched.
+func imageArgs(formats string) []string {
+	return []string{
+		"--convert-thumbnails", formats,
+		// ffmpeg's own default for JPEG is visibly poor.
+		"--ppa", "ThumbnailsConvertor+ffmpeg_o:-q:v 2",
+	}
 }

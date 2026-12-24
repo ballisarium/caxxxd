@@ -188,3 +188,23 @@ func TestNewClientUsesExecRunner(t *testing.T) {
 		t.Fatalf("NewClient = %#v", client)
 	}
 }
+
+func TestFetchLeavesOutWhatMakesNoSense(t *testing.T) {
+	// A site can answer with fractions, text, or nothing where a number belongs.
+	payload := []byte(`{
+		"id":"odd", "title":"Odd numbers", "duration":40, "is_live":"no", "subtitles":[],
+		"formats":[
+			{"format_id":"a","ext":"mp4","width":1280.0,"height":720.0,"filesize":4872136.0,"filesize_approx":4872136.7,"asr":48000.0},
+			{"format_id":"b","ext":"mp4","width":"wide","height":1080,"filesize":null}
+		]
+	}`)
+	client := ytdlp.Client{Binary: "yt-dlp", Runner: &fakeRunner{payload: payload}}
+
+	info, err := client.Fetch(context.Background(), "https://example.test/video")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(info.Formats) != 2 || info.Formats[0].FileSize != 4872136 || info.Formats[0].Height != 720 || info.Formats[1].Height != 1080 {
+		t.Fatalf("formats = %#v", info.Formats)
+	}
+}

@@ -55,7 +55,7 @@ case "${CAXXXD_FAKE_DOWNLOAD:-normal}" in
     printf '__CAXXXD_PROGRESS__downloading\t10485760\t10485760\tNA\t524288\t0\n'
     printf '__CAXXXD_POSTPROCESS__started\n'
     : > "$output_dir/Example Video [abc123].mkv"
-    printf '__CAXXXD_FILE__%s/Example Video [abc123].mkv\n' "$output_dir"
+    printf '__CAXXXD_FILE__"%s/Example Video [abc123].mkv"\n' "$output_dir"
     ;;
 esac
 `

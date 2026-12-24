@@ -2,6 +2,7 @@ package ytdlp
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,10 @@ var (
 	webmPicture = codec("vcodec", "~=", `^(av0?1|vp0?[89])`)
 	webmSound   = codec("acodec", "~=", `^(opus|vorbis)`)
 
+	isOpus     = codec("acodec", "~=", `^[Oo]pus`)
+	isMP3      = codec("acodec", "~=", `^(mp3|mp4a([.]6[9bB]|[.]40[.]34)$)`)
+	isLossless = codec("acodec", "~=", `^(flac|alac|wav|pcm|aiff)`)
+
 	isWebM = condition{"[ext=webm]", func(f Format) bool { return f.Extension == "webm" }}
 )
 
@@ -70,10 +75,23 @@ func IsAAC(name string) bool {
 	return isAAC.holds(Format{AudioCodec: name})
 }
 
-func noTallerThan(height int) condition {
-	return condition{
-		filter: "[height<=" + strconv.Itoa(height) + "]",
-		holds:  func(f Format) bool { return f.Height > 0 && f.Height <= height },
+// limit keeps a picture to a number of lines, counted on its shorter side: 1080
+// lines are 1920x1080 and 1080x1920 alike. yt-dlp has no name for that side, so
+// upright pictures are asked for first and in their own words.
+type limit struct {
+	filter string
+	holds  func(Format) bool
+}
+
+func limits(lines int) []limit {
+	if lines <= 0 {
+		return []limit{{"", func(Format) bool { return true }}}
+	}
+	number := strconv.Itoa(lines)
+	return []limit{
+		{"[aspect_ratio<1][width<=" + number + "]", func(f Format) bool { return f.upright() && f.Width <= lines }},
+		// A site that does not say how tall a picture is may have nothing else.
+		{"[height<=?" + number + "]", func(f Format) bool { return f.Height <= lines }},
 	}
 }
 
@@ -82,6 +100,7 @@ func noTallerThan(height int) condition {
 type pick struct {
 	kind       string
 	conditions []condition
+	lines      int
 }
 
 func (p pick) selector() string {
@@ -89,12 +108,29 @@ func (p pick) selector() string {
 	for _, condition := range p.conditions {
 		text += condition.filter
 	}
-	return text
+	if p.lines <= 0 {
+		return text
+	}
+	var alternatives []string
+	for _, limit := range limits(p.lines) {
+		alternatives = append(alternatives, text+limit.filter)
+	}
+	return "(" + strings.Join(alternatives, "/") + ")"
 }
 
-// from finds the stream among formats, which yt-dlp lists worst to best. A
-// codec it does not know is not the same to it as one that is absent.
+// from finds the stream among formats, which yt-dlp lists worst to best.
 func (p pick) from(formats []Format) (Format, bool) {
+	for _, limit := range limits(p.lines) {
+		if format, ok := p.within(formats, limit); ok {
+			return format, true
+		}
+	}
+	return Format{}, false
+}
+
+// within is one of the alternatives. A codec yt-dlp does not know is not the same
+// to it as one that is absent.
+func (p pick) within(formats []Format, limit limit) (Format, bool) {
 	var best, last Format
 	found, fallback := false, false
 	pictures, sounds := false, false
@@ -103,7 +139,7 @@ func (p pick) from(formats []Format) (Format, bool) {
 		picture, sound := format.VideoCodec != "none", format.AudioCodec != "none"
 		pictures, sounds = pictures || picture, sounds || sound
 
-		fits := true
+		fits := limit.holds(format)
 		for _, condition := range p.conditions {
 			fits = fits && condition.holds(format)
 		}
@@ -133,17 +169,16 @@ func (p pick) from(formats []Format) (Format, bool) {
 
 // presetPicks is how a preset chooses, as alternatives in order of preference.
 // Each is either a picture with sound to go with it, or one combined stream.
-func presetPicks(container domain.VideoContainer, maxHeight int) [][]pick {
-	picture := func(conditions ...condition) pick { return pick{"bv*", conditions} }
-	combined := func(conditions ...condition) pick { return pick{"b", conditions} }
-	sound := func(conditions ...condition) pick { return pick{"ba", conditions} }
+func presetPicks(container domain.VideoContainer, maxLines int) [][]pick {
+	picture := func(conditions ...condition) pick { return pick{"bv*", conditions, maxLines} }
+	combined := func(conditions ...condition) pick { return pick{"b", conditions, maxLines} }
+	sound := func(conditions ...condition) pick { return pick{"ba", conditions, 0} }
 
-	var alternatives [][]pick
 	switch container {
 	case domain.VideoContainerMP4:
 		// The picture matters more than the sound here. Where the best one comes
 		// with sound of its own, that sound stays, AAC or not.
-		alternatives = [][]pick{
+		return [][]pick{
 			{picture(fitsMP4), sound(isAAC)},
 			{picture(fitsMP4), sound()},
 			{combined(fitsMP4)},
@@ -151,45 +186,50 @@ func presetPicks(container domain.VideoContainer, maxHeight int) [][]pick {
 	case domain.VideoContainerMP4H264:
 		// The codecs are what this choice is about, so a stream that comes
 		// without their names, as many combined ones do, is not a guess to make.
-		alternatives = [][]pick{
+		return [][]pick{
 			{picture(isH264, mergedAAC), sound(isAAC)},
 			{combined(isH264, mergedAAC)},
 		}
 	case domain.VideoContainerWebM:
-		alternatives = [][]pick{
+		return [][]pick{
 			{picture(webmPicture, mergedOpus), sound(webmSound)},
 			{combined(webmPicture, mergedOpus)},
 			{combined(isWebM, hasPicture)},
 		}
 	default:
-		alternatives = [][]pick{{picture(), sound()}, {combined(hasPicture)}}
+		return [][]pick{{picture(), sound()}, {combined(hasPicture)}}
 	}
 
-	if maxHeight > 0 {
-		for _, picks := range alternatives {
-			picks[0].conditions = append(picks[0].conditions, noTallerThan(maxHeight))
-		}
-	}
-	return alternatives
 }
 
 // presetVideoSelector is a preset as yt-dlp's format selector.
-func presetVideoSelector(container domain.VideoContainer, maxHeight int) string {
-	var alternatives []string
-	for _, picks := range presetPicks(container, maxHeight) {
+//
+// Nobody has seen what every item of a playlist offers. One with nothing small
+// enough is saved in the smallest size there is, rather than not at all.
+func presetVideoSelector(container domain.VideoContainer, maxLines int, playlist bool) string {
+	alternatives := presetPicks(container, maxLines)
+	if playlist && maxLines > 0 {
+		for _, picks := range presetPicks(container, 0) {
+			picks[0].kind = "w" + strings.TrimPrefix(picks[0].kind, "b")
+			alternatives = append(alternatives, picks)
+		}
+	}
+
+	var selectors []string
+	for _, picks := range alternatives {
 		var parts []string
 		for _, pick := range picks {
 			parts = append(parts, pick.selector())
 		}
-		alternatives = append(alternatives, strings.Join(parts, "+"))
+		selectors = append(selectors, strings.Join(parts, "+"))
 	}
-	return strings.Join(alternatives, "/")
+	return strings.Join(selectors, "/")
 }
 
 // PresetStreams reports which of formats a preset ends up with: one combined
 // stream, or a picture and its sound. It is empty when nothing fits.
-func PresetStreams(formats []Format, container domain.VideoContainer, maxHeight int) []Format {
-	for _, picks := range presetPicks(container, maxHeight) {
+func PresetStreams(formats []Format, container domain.VideoContainer, maxLines int) []Format {
+	for _, picks := range presetPicks(container, maxLines) {
 		var streams []Format
 		for _, pick := range picks {
 			if stream, ok := pick.from(formats); ok {
@@ -206,4 +246,136 @@ func PresetStreams(formats []Format, container domain.VideoContainer, maxHeight 
 		return streams
 	}
 	return nil
+}
+
+// PictureSizes lists the sizes the pictures come in, largest first, as the lines
+// of the shorter side.
+func PictureSizes(formats []Format) []int {
+	var sizes []int
+	for _, format := range formats {
+		if lines := format.Lines(); lines > 0 {
+			sizes = append(sizes, lines)
+		}
+	}
+	slices.SortFunc(sizes, func(a, b int) int { return b - a })
+	return slices.Compact(sizes)
+}
+
+// audioPicks is how the sound for a file is chosen. A stream that already has the
+// codec asked for is copied, and any other is encoded once more, which costs
+// quality. So the first is worth having, unless it is much the poorer of the two.
+// Lossless sound is better than either: made from it, a file is encoded once, as
+// the one of the site was, and at a higher rate.
+func audioPicks(format domain.AudioFormat) []pick {
+	picks := []pick{{kind: "ba"}, {kind: "b"}}
+	lossless := pick{kind: "ba", conditions: []condition{isLossless}}
+	var same []condition
+	switch format {
+	case domain.AudioFormatFLAC, domain.AudioFormatWAV:
+		return append([]pick{lossless}, picks...)
+	case domain.AudioFormatM4A:
+		same = []condition{isAAC, atLeast(96, true)}
+	case domain.AudioFormatOpus:
+		same = []condition{isOpus, atLeast(96, true)}
+	case domain.AudioFormatMP3:
+		same = []condition{isMP3, atLeast(192, false)}
+	default:
+		return picks
+	}
+	return append([]pick{lossless, {kind: "ba", conditions: same}}, picks...)
+}
+
+// atLeast wants a bitrate in kbps. orUnknown also takes a stream without one.
+func atLeast(bitrate int, orUnknown bool) condition {
+	operator := ">="
+	if orUnknown {
+		operator = ">=?"
+	}
+	return condition{
+		filter: "[abr" + operator + strconv.Itoa(bitrate) + "]",
+		holds: func(f Format) bool {
+			if f.AudioBitrate <= 0 {
+				return orUnknown
+			}
+			return f.AudioBitrate >= float64(bitrate)
+		},
+	}
+}
+
+// copyable are the codecs yt-dlp takes out of a file as they are.
+var copyable = regexp.MustCompile(`(?i)^(aac|mp4a($|[.]40|[.]67|[.]69|[.]6b)|opus|mp3|vorbis|flac|alac)`)
+
+// extractable reports whether sound can be saved on its own without being encoded.
+// A codec nobody named is taken for one that can.
+func extractable(codec string) bool {
+	return codec == "" || copyable.MatchString(codec)
+}
+
+func presetAudioSelector(format domain.AudioFormat) string {
+	var selectors []string
+	for _, pick := range audioPicks(format) {
+		selectors = append(selectors, pick.selector())
+	}
+	return strings.Join(selectors, "/")
+}
+
+// PresetSound reports which of formats an audio file is made from.
+func PresetSound(formats []Format, format domain.AudioFormat) (Format, bool) {
+	for _, pick := range audioPicks(format) {
+		if stream, ok := pick.from(formats); ok {
+			return stream, true
+		}
+	}
+	return Format{}, false
+}
+
+// Conversion is what making an audio file does to the sound.
+type Conversion int
+
+const (
+	// ConversionUnknown is for a source that does not name its codec.
+	ConversionUnknown Conversion = iota
+	// ConversionNone copies the sound as it is.
+	ConversionNone
+	// ConversionLossless writes the same sound in another way.
+	ConversionLossless
+	// ConversionLossy encodes it once more and loses some of it.
+	ConversionLossy
+	// ConversionPadded puts lossy sound into a lossless file: larger, no better.
+	ConversionPadded
+)
+
+// ConversionOf tells what becomes of a stream in a file of the given format.
+func ConversionOf(stream Format, format domain.AudioFormat) Conversion {
+	if format == domain.AudioFormatSource || format == "" {
+		return ConversionNone
+	}
+	if !codecNamed(stream.AudioCodec) {
+		return ConversionUnknown
+	}
+	lossless := isLossless.holds(stream)
+	switch format {
+	case domain.AudioFormatFLAC, domain.AudioFormatWAV:
+		switch {
+		case !lossless:
+			return ConversionPadded
+		case format == domain.AudioFormatFLAC && strings.HasPrefix(strings.ToLower(stream.AudioCodec), "flac"):
+			return ConversionNone
+		default:
+			return ConversionLossless
+		}
+	case domain.AudioFormatM4A:
+		if isAAC.holds(stream) {
+			return ConversionNone
+		}
+	case domain.AudioFormatOpus:
+		if isOpus.holds(stream) {
+			return ConversionNone
+		}
+	case domain.AudioFormatMP3:
+		if isMP3.holds(stream) {
+			return ConversionNone
+		}
+	}
+	return ConversionLossy
 }

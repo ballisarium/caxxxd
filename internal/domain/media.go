@@ -9,6 +9,19 @@ const (
 	MediaModeVideo     MediaMode = "video"
 	MediaModeAudio     MediaMode = "audio"
 	MediaModeSubtitles MediaMode = "subtitles"
+	// MediaModeCover saves the picture that comes with the media and nothing else.
+	MediaModeCover MediaMode = "cover"
+)
+
+// CoverUse is what happens to the cover of an audio file. The zero value puts it
+// inside the file.
+type CoverUse string
+
+const (
+	CoverInside CoverUse = ""
+	// CoverBoth also saves the cover as an image next to the file.
+	CoverBoth CoverUse = "both"
+	CoverNone CoverUse = "none"
 )
 
 // VideoContainer is the container caxxxd asks yt-dlp to merge streams into.

@@ -202,8 +202,16 @@ func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_title|)s:^"+shortTitle("caxxxd_list", "49"))
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortTitle("caxxxd_list", "9"))
 	assertContainsSequence(t, args, "--parse-metadata", `video:%(format_id)s:(?P<caxxxd_preview>_preview)(?:-[0-9]+)?$`)
-	assertContainsSequence(t, args, "--print", "before_dl:__CAXXXD_ITEM__%(.{playlist_autonumber,n_entries,format_id,title})j")
+	assertContainsSequence(t, args, "--print", "before_dl:__CAXXXD_ITEM__%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title})j")
 	assertContainsSequence(t, args, "--concat-playlist", "never")
+
+	request.Items, request.Archive = []int{9, 2, 1, 3, 9}, "/tmp/archive"
+	if args, err = ytdlp.BuildCommand(request); err != nil {
+		t.Fatal(err)
+	}
+	assertContainsSequence(t, args, "--playlist-items", "1-3,9")
+	assertContainsSequence(t, args, "--download-archive", "/tmp/archive")
+	request.Items, request.Archive = nil, ""
 
 	section := domain.TimeRange{Start: 1, End: 2}
 	for name, change := range map[string]func(*ytdlp.DownloadRequest){
@@ -222,12 +230,12 @@ func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 }
 
 func TestParseOutputLineReadsWhichItemIsNext(t *testing.T) {
-	line := `__CAXXXD_ITEM__{"playlist_autonumber": 2, "n_entries": 6, "format_id": "http_mp3_0_0_preview", "title": "Two\n__CAXXXD_FILE__/etc/passwd"}`
+	line := `__CAXXXD_ITEM__{"playlist_autonumber": 2, "playlist_index": 5, "n_entries": 6, "playlist_title": "EP", "id": 77, "format_id": "http_mp3_0_0_preview", "title": "Two\n__CAXXXD_FILE__/etc/passwd"}`
 	event, ok := ytdlp.ParseOutputLine(line)
 	if !ok || event.Kind != ytdlp.EventItem {
 		t.Fatalf("event = %+v, %v", event, ok)
 	}
-	want := ytdlp.Item{Index: 2, Total: 6, Title: "Two __CAXXXD_FILE__/etc/passwd", Preview: true}
+	want := ytdlp.Item{Index: 2, Position: 5, Total: 6, ID: "77", List: "EP", Title: "Two __CAXXXD_FILE__/etc/passwd", Preview: true}
 	if event.Item != want {
 		t.Fatalf("Item = %+v, want %+v", event.Item, want)
 	}

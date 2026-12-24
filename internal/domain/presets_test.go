@@ -8,14 +8,14 @@ import (
 
 func TestVideoPresetsStartWithBestAvailable(t *testing.T) {
 	presets := domain.VideoPresets()
-	if len(presets) != 6 {
-		t.Fatalf("len(VideoPresets) = %d, want 6", len(presets))
+	if len(presets) != 7 {
+		t.Fatalf("len(VideoPresets) = %d, want 7", len(presets))
 	}
 	if presets[0].ID != "best" || presets[0].MaxHeight != 0 {
 		t.Fatalf("first preset = %#v, want unlimited best", presets[0])
 	}
-	if presets[5].ID != "manual" {
-		t.Fatalf("last preset ID = %q, want manual", presets[5].ID)
+	if presets[6].ID != "manual" {
+		t.Fatalf("last preset ID = %q, want manual", presets[6].ID)
 	}
 }
 

@@ -104,8 +104,8 @@ func TestBuildSectionDownloadUsesTheTimeRangeAndDistinctOutputName(t *testing.T)
 		t.Fatal(err)
 	}
 
-	assertContainsSequence(t, args, "--download-sections", "*5:30-6:20")
-	assertContainsSequence(t, args, "-o", itemName+" [%(height&{}p|video)s%(requested_formats&| MKV)s] [330-380].%(ext)s")
+	assertContainsSequence(t, args, "--download-sections", "*5:30-6:20", "--no-embed-chapters")
+	assertContainsSequence(t, args, "-o", itemName+" [%(caxxxd_lines&{}p|video)s%(requested_formats&| MKV)s] [330-380].%(ext)s")
 	assertLacks(t, args, "--force-keyframes-at-cuts")
 }
 
@@ -173,10 +173,10 @@ func TestDownloadsOfOneVideoDoNotShareAFileName(t *testing.T) {
 		request ytdlp.DownloadRequest
 		want    string
 	}{
-		{ytdlp.DownloadRequest{Container: domain.VideoContainerMKV}, " [%(height&{}p|video)s%(requested_formats&| MKV)s]"},
-		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4}, " [%(height&{}p|video)s%(requested_formats&| MP4)s]"},
-		{ytdlp.DownloadRequest{Container: domain.VideoContainerWebM}, " [%(height&{}p|video)s%(requested_formats&| WEBM)s]"},
-		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264}, " [%(height&{}p|video)s H.264]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMKV}, " [%(caxxxd_lines&{}p|video)s%(requested_formats&| MKV)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4}, " [%(caxxxd_lines&{}p|video)s%(requested_formats&| MP4)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerWebM}, " [%(caxxxd_lines&{}p|video)s%(requested_formats&| WEBM)s]"},
+		{ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264}, " [%(caxxxd_lines&{}p|video)s H.264]"},
 		{ytdlp.DownloadRequest{MuxedFormatID: "18"}, " [format %(format_id)s]"},
 		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio}, " [audio%(caxxxd_preview& preview|)s]"},
 		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}, " [MP3%(caxxxd_preview& preview|)s]"},
@@ -221,7 +221,7 @@ func TestBuildAlwaysSetsStructuredOutputContract(t *testing.T) {
 	assertContainsSequence(t, args, "--newline")
 	assertContainsSequence(t, args, "--progress-delta", "0.2")
 	assertContainsSequence(t, args, "--output-na-placeholder", "NA")
-	assertContainsSequence(t, args, "--print", "after_move:__CAXXXD_FILE__%(filepath)s")
+	assertContainsSequence(t, args, "--print", "after_move:__CAXXXD_FILE__%(filepath)j")
 
 	var templates []string
 	for index, arg := range args {
@@ -256,7 +256,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "1080p mkv",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMKV, MaxHeight: 1080},
-			selector:  "bv*[height<=1080]+ba/b[vcodec!~=?'^none'][height<=1080]",
+			selector:  "(bv*[aspect_ratio<1][width<=1080]/bv*[height<=?1080])+ba/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=1080]/b[vcodec!~=?'^none'][height<=?1080])",
 			container: "mkv",
 		},
 		{
@@ -268,7 +268,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "720p mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4, MaxHeight: 720},
-			selector:  "bv*[vcodec!~=?'^(none|vp0?8)'][height<=720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)'][height<=720]+ba/b[vcodec!~=?'^(none|vp0?8)'][height<=720]",
+			selector:  "(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720])+ba/(b[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^(none|vp0?8)'][height<=?720])",
 			container: "mp4",
 		},
 		{
@@ -280,7 +280,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "720p compatible mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264, MaxHeight: 720},
-			selector:  "bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720]",
+			selector:  "(bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720])",
 			container: "mp4",
 		},
 		{
@@ -292,7 +292,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "1440p webm",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerWebM, MaxHeight: 1440},
-			selector:  "bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440]+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440]/b[ext=webm][vcodec!~=?'^none'][height<=1440]",
+			selector:  "(bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440])+ba[acodec~='^(opus|vorbis)']/(b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440])/(b[ext=webm][vcodec!~=?'^none'][aspect_ratio<1][width<=1440]/b[ext=webm][vcodec!~=?'^none'][height<=?1440])",
 			container: "webm",
 		},
 	}
@@ -449,7 +449,12 @@ func TestBuildAudioSelectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertContainsSequence(t, args, "-f", "ba/b")
+			// Sound that is in the format already comes first: it is copied, not encoded again.
+			selector := args[slices.Index(args, "-f")+1]
+			prefers := test.format != domain.AudioFormatSource && test.format != ""
+			if !strings.HasSuffix(selector, "ba/b") || strings.HasPrefix(selector, "ba[acodec") != prefers {
+				t.Fatalf("selector for %s = %q", test.format, selector)
+			}
 			assertContainsSequence(t, args, test.expected...)
 			if test.lacks != "" {
 				assertLacks(t, args, test.lacks)
@@ -470,7 +475,135 @@ func TestBuildManualAudioStream(t *testing.T) {
 	}
 	assertContainsSequence(t, args, "-f", "251")
 	assertContainsSequence(t, args, "-x", "--audio-format", "best")
-	assertContainsSequence(t, args, "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg")
+	assertContainsSequence(t, args, "--embed-metadata")
+	assertContainsSequence(t, args, "--embed-thumbnail")
+	assertContainsSequence(t, args, "--convert-thumbnails", "jpg", "--ppa", "ThumbnailsConvertor+ffmpeg_o:-q:v 2")
+}
+
+func TestSoundIsConvertedWithoutHiddenLosses(t *testing.T) {
+	build := func(format domain.AudioFormat, codec string) []string {
+		t.Helper()
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: "https://example.test/track", Mode: domain.MediaModeAudio, OutputDir: "/tmp/out", AudioFormat: format,
+			Streams: []ytdlp.Format{{AudioCodec: codec}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return args
+	}
+
+	// yt-dlp would make a small MP3 out of Dolby sound and call it the best.
+	dolby := build(domain.AudioFormatSource, "ec-3")
+	assertContainsSequence(t, dolby, "--remux-video", "mka", "--ppa", "VideoRemuxer+ffmpeg_o:-vn")
+	assertLacks(t, dolby, "-x")
+	for _, codec := range []string{"mp4a.40.2", "opus", "flac", ""} {
+		assertContainsSequence(t, build(domain.AudioFormatSource, codec), "-x", "--audio-format", "best", "--audio-quality", "0")
+	}
+
+	assertContainsSequence(t, build(domain.AudioFormatOpus, "ec-3"), "--audio-quality", "160K", "--ppa", "ExtractAudio+ffmpeg_o:-af aformat=channel_layouts=7.1|5.1|stereo|mono")
+	assertContainsSequence(t, build(domain.AudioFormatWAV, "flac"), "--ppa", "ExtractAudio+ffmpeg_o:-c:a pcm_s24le")
+	if slices.Contains(build(domain.AudioFormatWAV, "opus"), "ExtractAudio+ffmpeg_o:-c:a pcm_s24le") {
+		t.Fatal("lossy sound gains nothing from 24 bits")
+	}
+}
+
+func TestAnAddressIsWrittenOnlyWhenItIsThatOfAPage(t *testing.T) {
+	for _, request := range []ytdlp.DownloadRequest{
+		{Mode: domain.MediaModeAudio}, {Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatM4A},
+		{Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}, {Mode: domain.MediaModeVideo, Container: domain.VideoContainerMP4},
+		{Mode: domain.MediaModeVideo, MuxedFormatID: "18"},
+	} {
+		request.URL, request.OutputDir = "https://example.test/a.m3u8?token=secret", "/tmp/out"
+		args, err := ytdlp.BuildCommand(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, last := 0, ""
+		for index, arg := range args {
+			if arg != "--parse-metadata" {
+				continue
+			}
+			last = args[index+1]
+			if strings.Contains(last, "%(webpage_url") {
+				rules++
+				if !strings.Contains(last, `^(?!Generic\|)`) || !strings.Contains(last, `(?!\S*/s-\w{8,})`) {
+					t.Fatalf("the rule %q lets an address through that opens the media for anyone", last)
+				}
+			}
+		}
+		if rules != 1 || !strings.HasPrefix(last, ":(?P<webpage_url>)") {
+			t.Fatalf("%d rules read the address, and the last rule is %q", rules, last)
+		}
+	}
+}
+
+func TestPlainLinksDoNotShareAName(t *testing.T) {
+	id := func(url, site string) string {
+		t.Helper()
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: url, ID: "video", Site: site, Mode: domain.MediaModeVideo, Container: domain.VideoContainerMKV, OutputDir: "/tmp/out",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, arg := range args {
+			if arg == "--parse-metadata" && strings.HasPrefix(args[index+1], "id-") {
+				return args[index+1]
+			}
+		}
+		return ""
+	}
+	first, second := id("https://example.test/ep1/video.mp4", "Generic"), id("https://example.test/ep2/video.mp4", "Generic")
+	if first == "" || first == second || first != id("https://example.test/ep1/video.mp4", "Generic") {
+		t.Fatalf("two films behind two links are named by %q and %q", first, second)
+	}
+	if other := id("https://example.test/ep1/video", "Example"); other != "" {
+		t.Fatalf("an item with an ID of its own is named by %q", other)
+	}
+}
+
+func TestACoverGoesWhereItWasAskedFor(t *testing.T) {
+	build := func(mode domain.MediaMode, use domain.CoverUse, format domain.AudioFormat) []string {
+		t.Helper()
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: "https://example.test/track", Mode: mode, OutputDir: "/tmp/out", AudioFormat: format, Cover: use,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return args
+	}
+	const both = "after_move:__CAXXXD_COVER__%(thumbnails.-1.filepath)j"
+
+	for _, test := range []struct {
+		name          string
+		use           domain.CoverUse
+		format        domain.AudioFormat
+		inside, apart bool
+	}{
+		{"inside", domain.CoverInside, domain.AudioFormatSource, true, false},
+		{"both", domain.CoverBoth, domain.AudioFormatMP3, true, true},
+		{"none", domain.CoverNone, domain.AudioFormatM4A, false, false},
+		{"beside a WAV, which cannot hold one", domain.CoverBoth, domain.AudioFormatWAV, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := build(domain.MediaModeAudio, test.use, test.format)
+			if slices.Contains(args, "--embed-thumbnail") != test.inside {
+				t.Fatalf("inside is %v, want %v: %q", !test.inside, test.inside, args)
+			}
+			if slices.Contains(args, "--write-thumbnail") != test.apart || slices.Contains(args, both) != (test.inside || test.apart) {
+				t.Fatalf("as a file is not %v: %q", test.apart, args)
+			}
+		})
+	}
+
+	alone := build(domain.MediaModeCover, "", "")
+	assertContainsSequence(t, alone, "--skip-download", "--ignore-no-formats-error", "--write-thumbnail")
+	assertContainsSequence(t, alone, "--print", "after_video:__CAXXXD_COVER__%(thumbnails.-1.filepath)j")
+	if output := alone[slices.Index(alone, "-o")+1]; !strings.Contains(output, "[cover]") {
+		t.Fatalf("a cover is named like the file it belongs to: %q", output)
+	}
 }
 
 func TestBuildRejectsInvalidRequests(t *testing.T) {
@@ -521,4 +654,18 @@ func TestBuildKeepsURLIntactAsSingleArgument(t *testing.T) {
 	if occurrences != 1 {
 		t.Fatalf("URL appears %d times, want exactly once", occurrences)
 	}
+}
+
+func TestAPlaylistItemWithNothingSmallEnoughIsStillSaved(t *testing.T) {
+	request := ytdlp.DownloadRequest{
+		URL: "https://example.test/list", OutputDir: "/tmp/out", Playlist: true,
+		Mode: domain.MediaModeVideo, Container: domain.VideoContainerMKV, MaxHeight: 720,
+	}
+	args, err := ytdlp.BuildCommand(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContainsSequence(t, args, "-f", "(bv*[aspect_ratio<1][width<=720]/bv*[height<=?720])+ba"+
+		"/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^none'][height<=?720])"+
+		"/wv*+ba/w[vcodec!~=?'^none']")
 }

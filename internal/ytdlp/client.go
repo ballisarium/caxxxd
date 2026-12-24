@@ -2,7 +2,6 @@ package ytdlp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,12 +9,16 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/process"
 )
 
 // ErrNoFormats means yt-dlp understood the page but offered nothing to download.
 var ErrNoFormats = errors.New("no downloadable formats")
+
+// ErrInvalidURL means the text is not an address at all.
+var ErrInvalidURL = errors.New("invalid URL")
 
 // OutputRunner runs a command and returns its standard output.
 type OutputRunner interface {
@@ -62,7 +65,7 @@ func NewClient(binary string) Client {
 func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 	parsed, err := url.ParseRequestURI(rawURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return MediaInfo{}, errors.New("invalid URL")
+		return MediaInfo{}, ErrInvalidURL
 	}
 
 	args, err := CookieArgs(c.CookieBrowser)
@@ -98,7 +101,10 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 
 	single := len(items) == 1 && !nested
 	if soundSites[raw.site()] && !single {
-		return describeList(raw, len(items), nested, true), nil
+		return describeList(raw, items, nested, true), nil
+	}
+	if pictureSites[items[0].IEKey] && !single {
+		return describeList(raw, items, nested, false), nil
 	}
 
 	// The first item says what the others are likely to be. When it cannot be
@@ -112,12 +118,19 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 		first.ListItem = items[0].within(first.ID)
 		return first, err
 	}
-	return describeList(raw, len(items), nested, first.SoundOnly), nil
+	return describeList(raw, items, nested, first.SoundOnly), nil
 }
 
 // soundSites have sound and nothing else, so nothing in a list of theirs has to
 // be opened to know it.
 var soundSites = map[string]bool{"Soundcloud": true, "Bandcamp": true, "Mixcloud": true, "Audiomack": true}
+
+// pictureSites always have a picture, by the extractor of their items. Opening one
+// to find that out would double the wait for a list.
+var pictureSites = map[string]bool{
+	"Youtube": true, "Vimeo": true, "TikTok": true, "Dailymotion": true, "TwitchVod": true, "TwitchClips": true,
+	"BiliBili": true, "Rutube": true, "VK": true,
+}
 
 func (c Client) dump(ctx context.Context, args []string) (RawInfo, error) {
 	payload, err := c.Runner.Output(ctx, c.Binary, args...)
@@ -125,10 +138,8 @@ func (c Client) dump(ctx context.Context, args []string) (RawInfo, error) {
 		return RawInfo{}, fmt.Errorf("fetch metadata: %w", err)
 	}
 	var raw RawInfo
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		return RawInfo{}, fmt.Errorf("decode metadata: %w", err)
-	}
-	return raw, nil
+	err = decode(payload, &raw)
+	return raw, err
 }
 
 // firstItem describes the first item of a list, asking yt-dlp to open it unless
@@ -159,10 +170,14 @@ func (c Client) firstItem(ctx context.Context, item rawItem, args []string) (Med
 	return describeItem(raw)
 }
 
-func describeList(raw RawInfo, items int, nested, soundOnly bool) MediaInfo {
+func describeList(raw RawInfo, items []rawItem, nested, soundOnly bool) MediaInfo {
+	entries := make([]Entry, 0, len(items))
+	for _, item := range items {
+		entries = append(entries, item.entry())
+	}
 	title := sanitize(raw.Title)
 	if title == "" {
-		title = "Playlist"
+		title = strings.TrimSpace(sanitize(raw.site()) + " playlist")
 	}
 	return MediaInfo{
 		ID:           sanitize(raw.ID),
@@ -174,8 +189,9 @@ func describeList(raw RawInfo, items int, nested, soundOnly bool) MediaInfo {
 		ThumbnailURL: raw.Thumbnail,
 		SoundOnly:    soundOnly,
 		Playlist:     true,
-		Items:        items,
+		Items:        len(items),
 		Nested:       nested,
+		Entries:      entries,
 	}
 }
 
@@ -204,9 +220,23 @@ func describeItem(raw RawInfo) (MediaInfo, error) {
 		ThumbnailURL: raw.Thumbnail,
 		Formats:      formats,
 		Subtitles:    subtitles,
+		Live:         raw.IsLive || raw.LiveStatus == "is_live",
+		StartTime:    max(0, raw.StartTime),
+		Artist:       sanitize(raw.Artist),
+		Album:        sanitize(raw.Album),
+		Cover:        raw.cover(),
 		SoundOnly: len(formats) > 0 &&
 			len(FormatsByKind(formats, FormatKindMuxed, FormatKindVideo)) == 0,
 	}, nil
+}
+
+// cover is the image yt-dlp would take, which it lists last.
+func (r RawInfo) cover() Cover {
+	if len(r.Thumbnails) == 0 {
+		return Cover{Found: r.Thumbnail != ""}
+	}
+	best := r.Thumbnails[len(r.Thumbnails)-1]
+	return Cover{Found: true, Width: whole(best.Width), Height: whole(best.Height)}
 }
 
 func normalizeSubtitles(manual, automatic map[string][]RawSubtitle) []SubtitleTrack {

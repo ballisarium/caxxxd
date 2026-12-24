@@ -1,6 +1,10 @@
 package ytdlp
 
-import "regexp"
+import (
+	"math"
+	"regexp"
+	"strings"
+)
 
 // FormatKind says whether a stream carries picture, sound, or both.
 type FormatKind string
@@ -13,20 +17,25 @@ const (
 
 // Format is a normalized downloadable stream.
 type Format struct {
-	ID              string
-	Kind            FormatKind
-	Extension       string
-	Width           int
-	Height          int
-	FPS             float64
+	ID        string
+	Kind      FormatKind
+	Extension string
+	Width     int
+	Height    int
+	FPS       float64
+	// DynamicRange is "SDR", or a kind of HDR such as "HDR10" or "DV".
+	DynamicRange    string
 	VideoCodec      string
 	AudioCodec      string
 	TotalBitrate    float64
 	VideoBitrate    float64
 	AudioBitrate    float64
 	AudioSampleRate int
-	FileSize        int64
-	ApproxFileSize  int64
+	AudioChannels   int
+	// Language is the language of the sound, where a site says.
+	Language       string
+	FileSize       int64
+	ApproxFileSize int64
 	// Preview is a short excerpt the site gives instead of the whole item.
 	Preview bool
 }
@@ -34,6 +43,26 @@ type Format struct {
 // previewID matches how yt-dlp names the formats of a SoundCloud preview. It
 // adds a number when two formats would have the same name.
 var previewID = regexp.MustCompile(`_preview(-[0-9]+)?$`)
+
+// Lines is how a picture is called, such as 1080 for 1080p: its shorter side, so
+// that a video filmed upright goes by the same name as one filmed sideways.
+func (f Format) Lines() int {
+	if f.upright() {
+		return f.Width
+	}
+	return f.Height
+}
+
+// upright is told by the ratio yt-dlp works out, which has two digits.
+func (f Format) upright() bool {
+	return f.Width > 0 && f.Height > 0 && math.Round(100*float64(f.Width)/float64(f.Height)) < 100
+}
+
+// soundFiles are the extensions of files that hold sound alone.
+var soundFiles = map[string]bool{
+	"mp3": true, "m4a": true, "m4b": true, "aac": true, "ogg": true, "oga": true, "opus": true, "flac": true,
+	"wav": true, "aif": true, "aiff": true, "wma": true, "mka": true, "weba": true, "amr": true,
+}
 
 // EffectiveSize returns the best known size in bytes and whether it is only an
 // estimate. A zero size means yt-dlp did not report one.
@@ -67,6 +96,11 @@ func NormalizeFormats(raw []RawFormat) []Format {
 		hasAudio := !audioAbsent &&
 			(videoAbsent || codecNamed(item.AudioCodec) || item.AudioBitrate > 0 || item.AudioSampleRate > 0)
 
+		// A file made for sound has no picture, even where a site names no codec.
+		if !hasVideo && !hasAudio && soundFiles[strings.ToLower(item.Extension)] {
+			hasAudio = true
+		}
+
 		// Nothing said either way — a direct file link, say — stays a combined
 		// stream, because that is the only claim that cannot be wrong twice.
 		kind := FormatKindMuxed
@@ -81,23 +115,29 @@ func NormalizeFormats(raw []RawFormat) []Format {
 			ID:              sanitize(item.ID),
 			Kind:            kind,
 			Extension:       sanitize(item.Extension),
-			Width:           item.Width,
-			Height:          item.Height,
+			Width:           whole(item.Width),
+			Height:          whole(item.Height),
 			FPS:             item.FPS,
+			DynamicRange:    sanitize(item.DynamicRange),
 			VideoCodec:      sanitize(item.VideoCodec),
 			AudioCodec:      sanitize(item.AudioCodec),
 			TotalBitrate:    item.TotalBitrate,
 			VideoBitrate:    item.VideoBitrate,
 			AudioBitrate:    item.AudioBitrate,
-			AudioSampleRate: item.AudioSampleRate,
-			FileSize:        item.FileSize,
-			ApproxFileSize:  item.ApproxFileSize,
+			AudioSampleRate: whole(item.AudioSampleRate),
+			AudioChannels:   whole(item.AudioChannels),
+			Language:        sanitize(item.Language),
+			FileSize:        int64(max(0, item.FileSize)),
+			ApproxFileSize:  int64(max(0, item.ApproxFileSize)),
 			Preview:         previewID.MatchString(item.ID),
 		})
 	}
 
 	return result
 }
+
+// whole is a number of things, of which there cannot be a part or less than none.
+func whole(number float64) int { return int(max(0, number)) }
 
 // codecNamed reports whether a codec field actually names a codec.
 func codecNamed(codec string) bool {

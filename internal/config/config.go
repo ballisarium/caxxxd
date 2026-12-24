@@ -21,6 +21,11 @@ type Config struct {
 	OutputDir      string                `json:"output_dir"`
 	VideoContainer domain.VideoContainer `json:"video_container"`
 	AudioFormat    domain.AudioFormat    `json:"audio_format"`
+	// LastMode is empty until something has been downloaded, and MaxHeight is
+	// zero for the best quality there is.
+	LastMode  domain.MediaMode `json:"last_mode,omitempty"`
+	MaxHeight int              `json:"max_height,omitempty"`
+	Cover     domain.CoverUse  `json:"cover,omitempty"`
 }
 
 // Store reads and writes a Config at a fixed path.

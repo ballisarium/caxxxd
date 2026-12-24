@@ -97,7 +97,7 @@ func TestParseOutputLineReadsPostProcessAndFile(t *testing.T) {
 		t.Fatalf("postprocess event = %#v ok=%t", event, ok)
 	}
 
-	event, ok = ytdlp.ParseOutputLine("__CAXXXD_FILE__/Users/test/Downloads/Example [abc123].mkv")
+	event, ok = ytdlp.ParseOutputLine(`__CAXXXD_FILE__"/Users/test/Downloads/Example [abc123].mkv"`)
 	if !ok || event.Kind != ytdlp.EventCompletedFile {
 		t.Fatalf("file event = %#v ok=%t", event, ok)
 	}
@@ -165,5 +165,20 @@ func TestProgressFractionClamps(t *testing.T) {
 		if got := test.progress.Fraction(); got != test.want {
 			t.Fatalf("Fraction(%#v) = %v, want %v", test.progress, got, test.want)
 		}
+	}
+}
+
+func TestAPathIsKeptToTheLetter(t *testing.T) {
+	// A site that mixes up its encodings leaves such a character in a title, and
+	// yt-dlp leaves it in the name of the file.
+	event, ok := ytdlp.ParseOutputLine("__CAXXXD_FILE__\"/tmp/It\\u0092s \\\"a\\\" song.opus\"")
+	if want := "/tmp/It\u0092s \"a\" song.opus"; !ok || event.FilePath != want {
+		t.Fatalf("path = %q, want %q", event.FilePath, want)
+	}
+	if event, ok := ytdlp.ParseOutputLine("__CAXXXD_FILE__NA"); ok {
+		t.Fatalf("a file that is not there became %+v", event)
+	}
+	if event, ok := ytdlp.ParseOutputLine("__CAXXXD_COVER__NA"); !ok || event.Kind != ytdlp.EventCover || event.FilePath != "" {
+		t.Fatalf("a cover that did not load became %+v", event)
 	}
 }
