@@ -697,6 +697,27 @@ func TestTwoWindowsDoNotSaveOneFileAtOnce(t *testing.T) {
 	s.requireDrawn("Download complete")
 }
 
+func TestTwoWindowsCanShareAList(t *testing.T) {
+	window := func(items string, more ...func(*app.Options)) (*session, *fakeDownloader) {
+		downloader := newFakeDownloader(doneEvent(errors.New("exit status 1")))
+		replies := []answer{text(link), pick("Audio"), pick("MP3"), pick("Choose items"), pick("By number"), text(items), pick("Download"), pick("Quit")}
+		return newSession(t, script(replies...), append(more, func(o *app.Options) { o.Client.Runner, o.Downloader = playlistRunner{}, downloader })...), downloader
+	}
+	s, first := window("1-2")
+	first.onStart = func([]string) {
+		for items, runs := range map[string]int{"3": 1, "2-3": 0} {
+			other, downloader := window(items, func(o *app.Options) { o.ConfigStore = s.store })
+			if other.run(); downloader.runs != runs {
+				t.Errorf("a window that wants %s ran yt-dlp %d times while another one saves 1-2, want %d", items, downloader.runs, runs)
+			}
+		}
+	}
+	s.run()
+	if first.runs != 1 {
+		t.Fatal("the first window has saved nothing")
+	}
+}
+
 func TestWhatFFmpegCannotReadIsLoadedAnew(t *testing.T) {
 	downloader := newFakeDownloader()
 	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(downloader))
