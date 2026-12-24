@@ -52,7 +52,9 @@ type Client struct {
 	Binary        string
 	Runner        OutputRunner
 	CookieBrowser string
-	ConfigFile    string
+	// ConfigFile is private to one captured item and names its address, which is
+	// then left out of the arguments: they can be read by every account on the Mac.
+	ConfigFile string
 }
 
 // NewClient returns a Client that shells out to the given yt-dlp binary.
@@ -83,8 +85,13 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 		"--extractor-args", noTranslations,
 	)
 
+	address := []string{rawURL}
+	if c.ConfigFile != "" {
+		address = nil
+	}
+
 	// A list is only listed: opening every item in it could take minutes.
-	raw, err := c.dump(ctx, append(slices.Clone(args), "--flat-playlist", rawURL))
+	raw, err := c.dump(ctx, slices.Concat(args, []string{"--flat-playlist"}, address))
 	if err != nil {
 		return MediaInfo{}, err
 	}
@@ -110,7 +117,7 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 	// The first item says what the others are likely to be. When it cannot be
 	// opened nothing is known of them, but they may still be there.
 	position := strconv.Itoa(items[0].position)
-	first, err := c.firstItem(ctx, items[0], append(args, "--playlist-items", position, rawURL))
+	first, err := c.firstItem(ctx, items[0], slices.Concat(args, []string{"--playlist-items", position}, address))
 	if ctx.Err() != nil {
 		return MediaInfo{}, ctx.Err()
 	}

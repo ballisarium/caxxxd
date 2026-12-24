@@ -29,14 +29,16 @@ func (l Launcher) Connect(ctx context.Context, pageURL string) (capture Capture,
 	if err != nil {
 		return nil, errors.New("could not connect to Chrome; enable remote debugging and allow the connection in Chrome")
 	}
-	directory, err := os.MkdirTemp(l.TempDir, "caxxxd-browser-*")
+	s, err := l.newSession(true)
 	if err != nil {
 		_ = socket.Close()
-		return nil, errors.New("could not create private download settings")
+		return nil, err
 	}
-	s := &Session{directory: directory, borrowed: true, ready: make(chan attached, 32), requests: make(map[string]request)}
 	s.mu.Lock()
 	s.conn = newConnection(socket, socket, s.event)
+	if s.closed {
+		s.conn.close()
+	}
 	s.mu.Unlock()
 	if err := s.openPage(ctx, pageURL); err != nil {
 		return nil, errors.Join(err, s.Close())

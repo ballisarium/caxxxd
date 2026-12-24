@@ -88,11 +88,13 @@ requires Google Chrome, Chromium, or Microsoft Edge in `/Applications`,
    a browser needed by queued downloads stays connected until they finish.
 
 capture watches network responses, including embedded players and new tabs,
-for direct video/audio files, HLS playlists, and DASH manifests. individual
-stream fragments are excluded. the first 200 distinct resources are kept.
+for direct video/audio files, HLS playlists, and DASH manifests. a playlist is
+also recognised by its text when its address and type do not name it. the
+pieces of a stream are left out, and one file asked for in many requests is one
+row. up to 200 resources are kept; after that the smallest files make way.
 capture continues if the page opens the player in a new tab and redirects the
-original tab to advertising. the list sorts known sizes from largest to
-smallest. direct files use HTTP `Content-Length` or the full `Content-Range`
+original tab to advertising, and ends when its last tab is closed. streams come
+first, then files from largest to smallest. direct files use HTTP `Content-Length` or the full `Content-Range`
 total, rather than the size of a downloaded range. HLS/DASH sizes use complete
 playlist byte ranges or duration and bitrate where available; `~` marks an
 estimate. a playlist's own text size is never shown as the video's size.
@@ -100,10 +102,10 @@ unknown and live-stream totals remain **size unknown**. larger size is a useful
 clue, but does not establish which resource is the original video.
 the list also shows resolution, duration, codecs, and the player/source host
 when available. playback properties come from captured players, including
-embedded frames; codecs come from manifests. variants explicitly referenced
-by the same HLS master are grouped, with a second menu to select a stream.
-unrelated resources are kept separate. updates preserve the selected row
-while new resources arrive or sizes change. type to filter the list.
+embedded frames; codecs come from manifests. an HLS master is one row: its
+qualities are offered in the next steps, each with its sound. updates preserve
+the row you moved to while new resources arrive or sizes change. type to filter
+the list.
 discovery follows the approach of [cat-catch](https://github.com/xifangczy/cat-catch),
 implemented independently in Go using Chromium's DevTools Protocol;
 cat-catch source code is not bundled.
@@ -134,12 +136,16 @@ unrelated existing tabs. endpoints must be on loopback. Safari does not expose
 a supported equivalent for capturing an ordinary open tab; its cookies can
 still be used through **Media URL** and `--cookies`.
 
-captured addresses stay out of the resource menu. request context and
-domain-scoped cookies are passed to yt-dlp through private
-temporary files, removed on normal exit or Ctrl+C. disposable profiles are
-also removed; connected browser profiles are retained. captured downloads use
-neutral filenames. a forced process kill or power loss can leave the temporary
-profile in the system temporary directory.
+captured addresses stay out of the resource menu. the address, request context,
+and domain-scoped cookies are passed to yt-dlp through private temporary files,
+removed on normal exit or Ctrl+C. disposable profiles are also removed;
+connected browser profiles are retained. a forced process kill or power loss can
+leave the temporary profile in the system temporary directory; the next capture
+removes it. captured downloads are named after the page, or **Browser media**
+when it has no usable title.
+
+for a clip or a live stream yt-dlp starts ffmpeg with the address and cookies
+among its arguments. other accounts on the same Mac can see them while it runs.
 
 this does not guarantee every page: DRM, browser-only blobs without a reusable
 media URL, expiring links, partitioned cookies, and custom authorization headers

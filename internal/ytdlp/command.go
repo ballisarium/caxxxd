@@ -25,6 +25,7 @@ const (
 // DownloadRequest is a fully resolved download: what to fetch, how, and where.
 // Manual selections take precedence over the preset fields.
 type DownloadRequest struct {
+	// ConfigFile is private to one captured item and already names its address.
 	ConfigFile    string
 	CookieBrowser string
 	URL           string
@@ -61,7 +62,8 @@ type DownloadRequest struct {
 }
 
 // BuildCommand turns a request into the exact argument slice for yt-dlp. The
-// URL is always the final argument and is never rewritten.
+// URL is always the final argument and is never rewritten. It is left out when
+// ConfigFile names it: arguments can be read by every account on the Mac.
 func BuildCommand(request DownloadRequest) ([]string, error) {
 	if request.URL == "" {
 		return nil, errors.New("URL is required")
@@ -175,6 +177,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		return nil, fmt.Errorf("unsupported media mode %q", request.Mode)
 	}
 
+	if request.ConfigFile != "" {
+		return args, nil
+	}
 	return append(args, request.URL), nil
 }
 

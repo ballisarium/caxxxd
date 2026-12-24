@@ -170,18 +170,11 @@ func (a *App) askCapture(ctx context.Context) (stage, error) {
 	}
 	a.console.Hint("Play media to discover streams.")
 	a.console.Hint("Keep browser open. ~ = estimated size.")
-	items := a.capture.Candidates()
-	if len(items) == 200 {
-		a.console.Hint("Showing the first 200 resources. Reopen capture to scan a different page.")
-	}
-	if len(items) == 0 {
-		a.console.Hint("No media captured yet. Start playback or open the embedded player.")
-	}
 	picked, err := a.chooseCapture(ctx)
 	if err != nil {
-		if a.capture.Err() != nil {
+		if ended := a.capture.Err(); ended != nil {
 			cleanupErr := a.closeCapture()
-			a.carry("Browser capture ended", "Reopen capture to select media again.")
+			a.carry("Browser capture ended", ended.Error())
 			if cleanupErr != nil {
 				a.carry("Browser cleanup failed", cleanupErr.Error())
 			}

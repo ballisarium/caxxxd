@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -48,6 +49,24 @@ func TestLiveMenuPreservesSelectedIDWhenItemsMove(t *testing.T) {
 	}
 	if selected != "one" {
 		t.Fatalf("SelectLive() returned %q, want stable ID one", selected)
+	}
+}
+
+func TestALiveMenuStaysAtTheTopUntilAKeyIsPressed(t *testing.T) {
+	var arrived atomic.Bool
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		return console.SelectLive(in, "Choose a track", func() ([]MenuItem, error) {
+			if arrived.Load() {
+				return []MenuItem{{ID: "film", Label: "Film"}, {ID: "sound", Label: "Sound"}}, nil
+			}
+			return []MenuItem{{ID: "sound", Label: "Sound"}}, nil
+		}, "", 4, false)
+	})
+	run.waitFor("Sound")
+	arrived.Store(true)
+	run.waitFor("Film")
+	if selected, err := run.finish(); err != nil || selected != "film" {
+		t.Fatalf("SelectLive() returned %q, %v, want the first row", selected, err)
 	}
 }
 

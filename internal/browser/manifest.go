@@ -2,11 +2,13 @@ package browser
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -40,6 +42,95 @@ type manifestEstimate struct {
 	Variants        []manifestVariant
 	Width, Height   int
 	Codecs          string
+	Live            bool
+	// Parts are the addresses the stream is put together from, Numbered those
+	// that a counter makes, and Renditions the playlists a master names beside
+	// its variants, such as separate sound.
+	Parts      map[string]bool
+	Numbered   []*regexp.Regexp
+	Renditions []string
+	// Identity is the same for one stream asked for with different tokens. It is
+	// empty where only the part of an address after the path tells streams apart.
+	Identity string
+}
+
+// playable reports whether the playlist was read and has something in it.
+func (m manifestEstimate) playable() bool {
+	return m.DurationSeconds > 0 || len(m.Variants)+len(m.Parts)+len(m.Numbered) > 0
+}
+
+// contains reports whether an address is a part of this stream. A player may add
+// a token of its own to the address it was given.
+func (m manifestEstimate) contains(rawURL string) bool {
+	if len(m.Parts)+len(m.Numbered) == 0 {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	u.Fragment = ""
+	whole, bare := u.String(), withoutQuery(u)
+	return m.Parts[whole] || m.Parts[bare] || slices.ContainsFunc(m.Numbered, func(pattern *regexp.Regexp) bool {
+		return pattern.MatchString(whole) || pattern.MatchString(bare)
+	})
+}
+
+func withoutQuery(u *url.URL) string {
+	bare := *u
+	bare.RawQuery, bare.ForceQuery, bare.Fragment = "", false, ""
+	return bare.String()
+}
+
+func (m *manifestEstimate) addPart(rawURL, reference string) {
+	part, ok := resolveManifestURL(rawURL, reference)
+	if !ok {
+		return
+	}
+	if m.Parts == nil {
+		m.Parts = make(map[string]bool)
+	}
+	m.Parts[part] = true
+}
+
+// identify sets Identity from everything the playlist names, without the queries.
+func (m *manifestEstimate) identify() {
+	var names []string
+	add := func(rawURL string) {
+		if u, err := url.Parse(rawURL); err == nil {
+			names = append(names, withoutQuery(u))
+		}
+	}
+	for part := range m.Parts {
+		add(part)
+	}
+	for _, variant := range m.Variants {
+		add(variant.URL)
+	}
+	for _, rendition := range m.Renditions {
+		add(rendition)
+	}
+	for _, pattern := range m.Numbered {
+		names = append(names, pattern.String())
+	}
+	count := len(names)
+	slices.Sort(names)
+	if names = slices.Compact(names); count == 0 || len(names) < count {
+		return
+	}
+	m.Identity = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%f\n%s", m.DurationSeconds, strings.Join(names, "\n")))))
+}
+
+// manifestKind tells a playlist by how its text begins.
+func manifestKind(body string) string {
+	start := strings.TrimSpace(strings.TrimPrefix(body[:min(len(body), 1024)], "\uFEFF"))
+	switch {
+	case strings.HasPrefix(start, "#EXTM3U"):
+		return "HLS"
+	case strings.HasPrefix(start, "<") && strings.Contains(start, "<MPD"):
+		return "DASH"
+	}
+	return ""
 }
 
 type manifestVariant struct {
@@ -56,14 +147,15 @@ func manifestSize(rawURL, kind, body string) manifestEstimate {
 	if !ValidURL(rawURL) || len(body) == 0 || len(body) > maxManifestBodyBytes {
 		return manifestEstimate{}
 	}
+	var result manifestEstimate
 	switch strings.ToUpper(strings.TrimSpace(kind)) {
 	case "HLS":
-		return hlsManifestSize(rawURL, body)
+		result = hlsManifestSize(rawURL, body)
 	case "DASH":
-		return dashManifestSize(body)
-	default:
-		return manifestEstimate{}
+		result = dashManifestSize(rawURL, body)
 	}
+	result.identify()
+	return result
 }
 
 func hlsManifestSize(rawURL, body string) manifestEstimate {
@@ -138,6 +230,25 @@ func hlsManifestSize(rawURL, body string) manifestEstimate {
 			// Initialization sections contribute bytes outside the media
 			// segments counted below, so their presence prevents an exact total.
 			allSegmentsRanged = false
+			if uri := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-MAP:"))["URI"]; uri != "" {
+				result.addPart(rawURL, uri)
+			}
+			continue
+		}
+		if hasPrefix(line, "#EXT-X-PART:", "#EXT-X-PRELOAD-HINT:") {
+			// A live stream with little delay hands out its segments in slices.
+			_, attributes, _ := strings.Cut(line, ":")
+			if uri := parseHLSAttributes(attributes)["URI"]; uri != "" {
+				result.addPart(rawURL, uri)
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-MEDIA:") {
+			if uri := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))["URI"]; uri != "" {
+				if rendition, ok := resolveManifestURL(rawURL, uri); ok && len(result.Renditions) < maxManifestVariants {
+					result.Renditions = append(result.Renditions, rendition)
+				}
+			}
 			continue
 		}
 		if line == "#EXT-X-ENDLIST" {
@@ -168,6 +279,7 @@ func hlsManifestSize(rawURL, body string) manifestEstimate {
 		}
 
 		segmentCount++
+		result.addPart(rawURL, line)
 		if durationPending {
 			if durationTotal > math.MaxFloat64-pendingDuration {
 				durationValid = false
@@ -198,7 +310,7 @@ func hlsManifestSize(rawURL, body string) manifestEstimate {
 		return result
 	}
 	if !endList {
-		return manifestEstimate{}
+		return manifestEstimate{Live: segmentCount > 0, Parts: result.Parts}
 	}
 	if segmentCount == 0 {
 		return result
@@ -281,18 +393,82 @@ func parseHLSByteRange(raw string) (int64, bool) {
 }
 
 type dashManifest struct {
-	XMLName                   xml.Name     `xml:"MPD"`
+	XMLName xml.Name `xml:"MPD"`
+	dashAddresses
 	Type                      string       `xml:"type,attr"`
 	MediaPresentationDuration string       `xml:"mediaPresentationDuration,attr"`
 	Periods                   []dashPeriod `xml:"Period"`
 }
 
 type dashPeriod struct {
+	dashAddresses
 	Duration      string              `xml:"duration,attr"`
 	AdaptationSet []dashAdaptationSet `xml:"AdaptationSet"`
 }
 
+// dashAddresses is what every level of the manifest may say about where the
+// pieces are. A level takes from the one above what it does not say itself.
+type dashAddresses struct {
+	BaseURL  []string `xml:"BaseURL"` // Several are copies of the same; players take the first.
+	Template struct {
+		Media          string `xml:"media,attr"`
+		Initialization string `xml:"initialization,attr"`
+	} `xml:"SegmentTemplate"`
+}
+
+func (a dashAddresses) base() string {
+	if len(a.BaseURL) == 0 {
+		return ""
+	}
+	return a.BaseURL[0]
+}
+
+func (a dashAddresses) within(outer dashAddresses) dashAddresses {
+	if resolved, ok := resolveManifestURL(outer.base(), a.base()); ok {
+		a.BaseURL = []string{resolved}
+	}
+	a.Template.Media = firstNonEmpty(a.Template.Media, outer.Template.Media)
+	a.Template.Initialization = firstNonEmpty(a.Template.Initialization, outer.Template.Initialization)
+	return a
+}
+
+var dashCounter = regexp.MustCompile(`\$(?:Number|Time|SubNumber)(?:%0\d+d)?\$`)
+
+// addDashParts notes the pieces of one representation.
+func (m *manifestEstimate) addDashParts(addresses dashAddresses, representation dashRepresentation) {
+	if addresses.Template.Media == "" {
+		// Without a template the address is one file, with a picture or a sound
+		// in it and not both.
+		if strings.TrimSpace(representation.base()) != "" {
+			m.addPart(addresses.base(), "")
+		}
+		return
+	}
+	// A counter is no part of an address yet, so digits stand in for it while
+	// the address is resolved.
+	const digits = "9075310246801357"
+	named := strings.NewReplacer("$RepresentationID$", representation.ID, "$Bandwidth$", representation.Bandwidth, "$$", "$")
+	for _, template := range []string{addresses.Template.Initialization, addresses.Template.Media} {
+		if template == "" || len(m.Numbered) >= maxManifestVariants {
+			continue
+		}
+		counted := dashCounter.MatchString(template)
+		address := named.Replace(dashCounter.ReplaceAllString(template, digits))
+		if !counted {
+			m.addPart(addresses.base(), address)
+			continue
+		}
+		if resolved, ok := resolveManifestURL(addresses.base(), address); ok {
+			pattern := strings.ReplaceAll(regexp.QuoteMeta(resolved), digits, `\d+`)
+			if numbered, err := regexp.Compile("^" + pattern + "$"); err == nil {
+				m.Numbered = append(m.Numbered, numbered)
+			}
+		}
+	}
+}
+
 type dashAdaptationSet struct {
+	dashAddresses
 	ContentType    string               `xml:"contentType,attr"`
 	MIMEType       string               `xml:"mimeType,attr"`
 	Codecs         string               `xml:"codecs,attr"`
@@ -300,6 +476,8 @@ type dashAdaptationSet struct {
 }
 
 type dashRepresentation struct {
+	dashAddresses
+	ID          string `xml:"id,attr"`
 	Bandwidth   string `xml:"bandwidth,attr"`
 	ContentType string `xml:"contentType,attr"`
 	MIMEType    string `xml:"mimeType,attr"`
@@ -308,10 +486,24 @@ type dashRepresentation struct {
 	Height      int    `xml:"height,attr"`
 }
 
-func dashManifestSize(body string) manifestEstimate {
+func dashManifestSize(rawURL, body string) manifestEstimate {
 	var mpd dashManifest
-	if err := xml.Unmarshal([]byte(body), &mpd); err != nil || mpd.XMLName.Local != "MPD" || strings.EqualFold(mpd.Type, "dynamic") {
+	if err := xml.Unmarshal([]byte(body), &mpd); err != nil || mpd.XMLName.Local != "MPD" {
 		return manifestEstimate{}
+	}
+	var pieces manifestEstimate
+	top := mpd.within(dashAddresses{BaseURL: []string{rawURL}})
+	for _, period := range mpd.Periods {
+		inPeriod := period.within(top)
+		for _, adaptation := range period.AdaptationSet {
+			inSet := adaptation.within(inPeriod)
+			for _, representation := range adaptation.Representation {
+				pieces.addDashParts(representation.within(inSet), representation)
+			}
+		}
+	}
+	if strings.EqualFold(mpd.Type, "dynamic") {
+		return manifestEstimate{Live: true, Parts: pieces.Parts, Numbered: pieces.Numbered}
 	}
 	duration, durationOK := parseISODuration(mpd.MediaPresentationDuration)
 	if !durationOK && len(mpd.Periods) > 0 {
@@ -326,7 +518,7 @@ func dashManifestSize(body string) manifestEstimate {
 			duration += periodDuration
 		}
 	}
-	result := manifestEstimate{}
+	result := pieces
 	if durationOK {
 		result.DurationSeconds = duration
 	}

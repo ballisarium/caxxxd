@@ -10,7 +10,13 @@ import (
 	"time"
 )
 
-var errClosed = errors.New("browser connection closed; reopen the page to scan again")
+var (
+	errClosed   = errors.New("browser connection closed; reopen the page to scan again")
+	errNoAnswer = errors.New("The browser did not answer in time. Try again.")
+)
+
+// answerTime is how long a command may take when its caller sets no deadline.
+const answerTime = 10 * time.Second
 
 type packet struct {
 	ID        int             `json:"id,omitempty"`
@@ -89,19 +95,56 @@ func (c *connection) read() {
 }
 
 func (c *connection) call(ctx context.Context, session, method string, params any, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	return c.send(ctx, session, method, params, result)()
+}
+
+// send writes a command and returns what waits for its answer, so that the
+// next one can go out before the browser has answered this one.
+func (c *connection) send(ctx context.Context, session, method string, params any, result any) func() error {
+	cancel := func() {}
+	if _, limited := ctx.Deadline(); !limited {
+		ctx, cancel = context.WithTimeout(ctx, answerTime)
+	}
 	c.mu.Lock()
 	c.next++
 	id := c.next
 	reply := make(chan packet, 1)
 	c.pending[id] = reply
 	c.mu.Unlock()
-	defer func() {
+	done := func() {
+		cancel()
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-	}()
+	}
+	if err := c.write(ctx, id, session, method, params); err != nil {
+		done()
+		return func() error { return err }
+	}
+	return func() error {
+		defer done()
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return errNoAnswer
+			}
+			return ctx.Err()
+		case <-c.done:
+			return errClosed
+		case msg := <-reply:
+			// Chrome errors can echo signed addresses or page content.
+			if len(msg.Error) > 0 {
+				return errors.New("browser command failed: " + method)
+			}
+			if result != nil && json.Unmarshal(msg.Result, result) != nil {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		}
+	}
+}
+
+func (c *connection) write(ctx context.Context, id int, session, method string, params any) error {
 	data, err := json.Marshal(params)
 	if err != nil {
 		return errors.New("could not encode browser command")
@@ -111,27 +154,13 @@ func (c *connection) call(ctx context.Context, session, method string, params an
 		return errors.New("could not encode browser command")
 	}
 	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	deadline, _ := ctx.Deadline()
 	_ = c.out.SetWriteDeadline(deadline)
 	_, err = c.out.Write(append(data, 0))
 	_ = c.out.SetWriteDeadline(time.Time{})
-	c.writeMu.Unlock()
 	if err != nil {
 		return errClosed
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.done:
-		return errClosed
-	case msg := <-reply:
-		// Chrome errors can echo signed addresses or page content.
-		if len(msg.Error) > 0 {
-			return errors.New("browser command failed: " + method)
-		}
-		if result != nil && json.Unmarshal(msg.Result, result) != nil {
-			return io.ErrUnexpectedEOF
-		}
-		return nil
-	}
+	return nil
 }

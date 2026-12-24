@@ -75,6 +75,9 @@ func TestCapturedMediaUsesSameContextForMetadataAndDownload(t *testing.T) {
 		t.Fatal("browser session was not transferred and closed")
 	}
 	s.requireArgs("--config-locations", "/private/session/download.conf")
+	if strings.Contains(strings.Join(append(runner.args, s.downloader.args...), " "), "media.example.test") {
+		t.Fatal("the captured address must not be an argument")
+	}
 }
 
 func TestACapturedLengthIsEnoughToClip(t *testing.T) {
@@ -125,25 +128,65 @@ func TestBackFromCapturedMediaReturnsToTheStreamList(t *testing.T) {
 	}
 }
 
-func TestCapturedVariantsExposeMetadataAndSelectTheirStableID(t *testing.T) {
+func TestChoosingACapturedStreamAsksNothingElse(t *testing.T) {
 	capture := &fakeCapture{items: []browser.Candidate{
-		{ID: 9, Kind: "HLS", Group: "video:1", Height: 1080, Duration: 120, Codecs: "avc1,mp4a", Source: "player 1 · example.test"},
-		{ID: 4, Kind: "HLS", Group: "video:1", Height: 720, Duration: 120},
+		{ID: 9, Kind: "HLS", Height: 1080, Duration: 120, Codecs: "avc1,mp4a", Source: "player 1 · example.test"},
+		{ID: 4, Kind: "HLS", Height: 720, Duration: 120},
 	}}
 	s := newSession(t, script(pick("Web page"), text("https://example.test/player"), pick("Separate browser"),
-		pick("1 · HLS"), pick("2 · HLS"), pick("‹ Back"), pick("‹ Back"), pick("Quit")), func(o *app.Options) {
+		pick("2 · HLS"), pick("‹ Back"), pick("‹ Back"), pick("Quit")), func(o *app.Options) {
 		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
 	})
 	s.prompter.autoSource = false
 	s.run()
 	s.requireScripted()
-	if capture.selected != 4 || len(s.prompter.menusFor("Streams for this video")) != 1 {
-		t.Fatal("related variants must expose their metadata and preserve the selected resource ID")
-	}
 	menus := s.prompter.menusFor("Captured media")
-	if len(menus) == 0 || !strings.Contains(menus[0][0], "2 streams") {
-		t.Fatalf("related streams were not grouped: %#v", menus)
+	if capture.selected != 4 || len(menus) != 2 {
+		t.Fatalf("a stream must be prepared by its stable ID without another menu: %d, %#v", capture.selected, menus)
 	}
+}
+
+// watchingPrompter reads the capture list while media arrives in the browser.
+type watchingPrompter struct {
+	*scriptPrompter
+	arrive func()
+	seen   [][]app.LiveChoice
+}
+
+func (p *watchingPrompter) ChooseLive(_ string, rows func() ([]app.LiveChoice, error), _ string) (string, error) {
+	for range 2 {
+		now, err := rows()
+		if err != nil {
+			return "", err
+		}
+		p.seen = append(p.seen, now)
+		p.arrive()
+	}
+	last := p.seen[1]
+	return last[len(last)-1].Key, nil
+}
+
+func TestTheFirstMediaTakesThePlaceOfTheEmptyList(t *testing.T) {
+	capture := &fakeCapture{items: []browser.Candidate{}}
+	var watching *watchingPrompter
+	s := newSession(t, script(pick("Web page"), text("https://example.test/player"), pick("Separate browser"), pick("Quit")), func(o *app.Options) {
+		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
+		watching = &watchingPrompter{scriptPrompter: o.Prompter.(*scriptPrompter), arrive: func() {
+			capture.items = []browser.Candidate{{ID: 3, Kind: "HLS", Host: "media.example.test"}}
+		}}
+		o.Prompter = watching
+	})
+	s.prompter.autoSource = false
+	s.run()
+	s.requireScripted()
+	empty, found := watching.seen[0], watching.seen[1]
+	if len(empty) != 2 || empty[0].Label != "Nothing yet" || !strings.Contains(empty[0].Detail, "start playback") {
+		t.Fatalf("the empty list must say what to do: %#v", empty)
+	}
+	if len(found) != 2 || found[0].Key != "3" || found[0].Label != "1 · HLS" {
+		t.Fatalf("the media must come first, with nothing left of the empty list: %#v", found)
+	}
+	s.requireNotDrawn("No media captured yet")
 }
 
 func TestFailedCapturedDownloadOffersRecapture(t *testing.T) {

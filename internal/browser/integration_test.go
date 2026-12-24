@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -110,7 +111,7 @@ func TestLiveCaptureDownloadsFromEmbeddedPlayer(t *testing.T) {
 				dash++
 			}
 		}
-		return hls == 2 && dash == 1
+		return hls == 1 && dash == 1
 	}
 	playbackMetadataReady := func() bool {
 		count := 0
@@ -121,8 +122,8 @@ func TestLiveCaptureDownloadsFromEmbeddedPlayer(t *testing.T) {
 		}
 		return count >= 2
 	}
-	for len(capture.Candidates()) < 7 {
-		if !openedPopup && len(capture.Candidates()) >= 6 && estimatesReady() && playbackMetadataReady() {
+	for len(capture.Candidates()) < 6 {
+		if !openedPopup && len(capture.Candidates()) >= 5 && estimatesReady() && playbackMetadataReady() {
 			if err := session.conn.call(ctx, session.rootSession, "Runtime.evaluate", map[string]any{"expression": "window.open('/popup'); location.href='/advert'", "userGesture": true}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +145,19 @@ func TestLiveCaptureDownloadsFromEmbeddedPlayer(t *testing.T) {
 			assertCapturedDownload(t, ctx, capture, candidate, filepath.Join(work, "download", fmt.Sprint(index)))
 		})
 	}
-	directory := capture.(*Session).directory
+	session.mu.Lock()
+	tabs := []string{}
+	for tab, target := range session.sessions {
+		if target.kind == "page" {
+			tabs = append(tabs, tab)
+		}
+	}
+	session.mu.Unlock()
+	for _, tab := range tabs {
+		_ = session.conn.call(ctx, tab, "Page.close", map[string]any{}, nil)
+	}
+	eventually(t, "the closed tabs ended the capture", func() bool { return errors.Is(capture.Err(), errTabClosed) })
+	directory := session.directory
 	if err := capture.Close(); err != nil {
 		t.Fatal(err)
 	}

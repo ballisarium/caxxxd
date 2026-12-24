@@ -135,6 +135,9 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 
 	matches := rankMenuItems("", items)
 	selected, first, lines := menuIndexForID(matches, items, initialID, 0), 0, 0
+	// Nobody has chosen the first row of a list that is still filling up. The
+	// cursor stays at the top, where the best match is, until a key is pressed.
+	atTop := options.live && !slices.ContainsFunc(items, func(item MenuItem) bool { return item.ID == initialID })
 	query := ""
 	pasting := false
 	var pasted strings.Builder
@@ -144,7 +147,7 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 	// replace puts other items in place, staying on the selected one.
 	replace := func(updated []MenuItem) {
 		selectedID := ""
-		if len(matches) > 0 {
+		if len(matches) > 0 && !atTop {
 			selectedID = items[matches[selected].OriginalIndex].ID
 		}
 		items = updated
@@ -209,7 +212,7 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		if err != nil {
 			return "", err
 		}
-		touched = time.Now()
+		touched, atTop = time.Now(), false
 		if key == menuPasteStart || key == menuPasteEnd {
 			pasting = key == menuPasteStart
 			if text := strings.TrimSpace(pasted.String()); !pasting && text != "" {

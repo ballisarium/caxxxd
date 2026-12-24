@@ -18,30 +18,6 @@ type livePrompter interface {
 	ChooseLive(string, func() ([]LiveChoice, error), string) (string, error)
 }
 
-type capturedGroup struct {
-	key   string
-	items []browser.Candidate
-}
-
-func captureGroups(items []browser.Candidate) []capturedGroup {
-	groups := []capturedGroup{}
-	positions := map[string]int{}
-	for _, item := range items {
-		key := item.Group
-		if key == "" {
-			key = fmt.Sprintf("media:%d", item.ID)
-		}
-		index, found := positions[key]
-		if !found {
-			index = len(groups)
-			positions[key] = index
-			groups = append(groups, capturedGroup{key: key})
-		}
-		groups[index].items = append(groups[index].items, item)
-	}
-	return groups
-}
-
 func captureDetail(item browser.Candidate) string {
 	parts := []string{}
 	if item.Size > 0 {
@@ -66,8 +42,15 @@ func captureDetail(item browser.Candidate) string {
 	return strings.Join(parts, " · ")
 }
 
+// The rows of the capture list that are no media.
+const (
+	captureWaiting = "waiting"
+	captureBack    = "back"
+)
+
+// chooseCapture returns the ID of the chosen media, -1 to show the list again,
+// or -2 to leave it.
 func (a *App) chooseCapture(ctx context.Context) (int, error) {
-	var groups []capturedGroup
 	choices := func() ([]LiveChoice, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -75,18 +58,16 @@ func (a *App) chooseCapture(ctx context.Context) (int, error) {
 		if err := a.capture.Err(); err != nil {
 			return nil, err
 		}
-		groups = captureGroups(a.capture.Candidates())
-		rows := make([]LiveChoice, 0, len(groups)+2)
-		for i, group := range groups {
-			item := group.items[0]
-			label := fmt.Sprintf("%d · %s", i+1, item.Kind)
-			if len(group.items) > 1 {
-				label += fmt.Sprintf(" · %d streams", len(group.items))
-			}
-			rows = append(rows, LiveChoice{Key: group.key, Choice: Choice{Label: label, Detail: captureDetail(item)}})
+		items := a.capture.Candidates()
+		rows := make([]LiveChoice, 0, len(items)+2)
+		for i, item := range items {
+			rows = append(rows, LiveChoice{Key: strconv.Itoa(item.ID), Choice: Choice{Label: fmt.Sprintf("%d · %s", i+1, item.Kind), Detail: captureDetail(item)}})
 		}
-		rows = append(rows, LiveChoice{Key: "refresh", Choice: Choice{Label: "Refresh streams", Detail: "include new browser requests"}}, LiveChoice{Key: "back", Choice: backChoice})
-		return rows, nil
+		if len(rows) == 0 {
+			// The first media takes the place of this row, and the cursor with it.
+			rows = append(rows, LiveChoice{Key: captureWaiting, Choice: Choice{Label: "Nothing yet", Detail: "start playback in the browser, and the media appears here"}})
+		}
+		return append(rows, LiveChoice{Key: captureBack, Choice: backChoice}), nil
 	}
 	var key string
 	if live, ok := a.prompt.(livePrompter); ok {
@@ -111,32 +92,11 @@ func (a *App) chooseCapture(ctx context.Context) (int, error) {
 		key = rows[picked].Key
 	}
 	a.captureCursor = key
-	if key == "refresh" {
+	switch key {
+	case captureWaiting:
 		return -1, nil
-	}
-	if key == "back" {
+	case captureBack:
 		return -2, nil
 	}
-	for _, group := range groups {
-		if group.key != key {
-			continue
-		}
-		if len(group.items) == 1 {
-			return group.items[0].ID, nil
-		}
-		rows := make([]Choice, len(group.items)+1)
-		for i, item := range group.items {
-			rows[i] = Choice{Label: fmt.Sprintf("%d · %s", i+1, item.Kind), Detail: captureDetail(item)}
-		}
-		rows[len(group.items)] = backChoice
-		picked, err := a.prompt.Choose("Streams for this video", rows, 0)
-		if err != nil {
-			return -1, err
-		}
-		if picked == len(group.items) {
-			return -1, nil
-		}
-		return group.items[picked].ID, nil
-	}
-	return -1, nil
+	return strconv.Atoi(key)
 }
