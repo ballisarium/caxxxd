@@ -289,14 +289,14 @@ func TestAnItemMissingFromTheListsOfAListIsNamed(t *testing.T) {
 
 func TestAnItemOfTwoListsCanBeMissingFromOne(t *testing.T) {
 	in := func(list string) ytdlp.RunEvent {
-		return ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventItem, Item: ytdlp.Item{ID: "1", Site: "Site", Title: "One", Index: 1, Position: 1, List: list}}}
+		return ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventItem, Item: ytdlp.Item{ID: "1", Site: "Site", Title: "One", Index: 1, Position: 1, List: "Singles", ListID: list}}}
 	}
 	downloader := newFakeDownloader()
 	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), func(o *app.Options) {
 		o.Client.Runner, o.Downloader = innerLists, downloader
 	})
-	downloader.setScript(in("First"), logEvent("ERROR: unable to download video data: HTTP Error 503: Service Unavailable"),
-		in("Second"), completedEvent(filepath.Join(s.outputDir, "Second [second]", "One [1] [MP3].mp3")), doneEvent(errors.New("exit status 1")))
+	downloader.setScript(in("A1"), logEvent("ERROR: unable to download video data: HTTP Error 503: Service Unavailable"),
+		in("second"), completedEvent(filepath.Join(s.outputDir, "Second [second]", "One [1] [MP3].mp3")), doneEvent(errors.New("exit status 1")))
 	s.run()
 
 	s.requireScripted()

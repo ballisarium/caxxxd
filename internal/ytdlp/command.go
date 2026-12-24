@@ -266,7 +266,7 @@ var inFilter = strings.NewReplacer("&", `\&`, "'", `\'`)
 const nameField = "%(filename)j"
 
 // itemFields is what parseItem reads.
-const itemFields = "%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title,is_live})j"
+const itemFields = "%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,playlist_id,format_id,id,extractor_key,title,is_live})j"
 
 // anonymous reports whether the item has no page of its own that yt-dlp knows. Its
 // title and ID are then the last part of the address.

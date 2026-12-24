@@ -83,8 +83,10 @@ type Item struct {
 	ID       string
 	Site     string
 	Title    string
-	// List is the name of the list it is in, which can be one inside another.
+	// List is the name of the list it is in, which can be one inside another. Two of them
+	// can have one name.
 	List    string
+	ListID  string
 	Preview bool
 	Live    bool
 }
@@ -97,6 +99,7 @@ func parseItem(payload string) (Item, error) {
 		Position int             `json:"playlist_index"`
 		Total    int             `json:"n_entries"`
 		List     string          `json:"playlist_title"`
+		ListID   json.RawMessage `json:"playlist_id"`
 		FormatID string          `json:"format_id"`
 		ID       json.RawMessage `json:"id"`
 		Site     string          `json:"extractor_key"`
@@ -108,7 +111,7 @@ func parseItem(payload string) (Item, error) {
 	}
 	return Item{
 		Index: raw.Index, Position: raw.Position, Total: raw.Total,
-		ID: idText(raw.ID), Site: raw.Site, Title: sanitize(raw.Title), List: sanitize(raw.List),
+		ID: idText(raw.ID), Site: raw.Site, Title: sanitize(raw.Title), List: sanitize(raw.List), ListID: idText(raw.ListID),
 		Preview: previewID.MatchString(raw.FormatID), Live: raw.Live,
 	}, nil
 }

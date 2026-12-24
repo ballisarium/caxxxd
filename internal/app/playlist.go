@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -147,7 +148,7 @@ func (r *playlistRun) got() {
 	if r.item.ID != "" && r.item.Site != "" {
 		r.done[ytdlp.ArchiveLine(r.item.Site, r.item.ID)] = true
 	}
-	r.unlisted = slices.DeleteFunc(r.unlisted, func(item innerLost) bool { return item.list == r.item.List && item.id == r.item.ID })
+	r.unlisted = slices.DeleteFunc(r.unlisted, func(item innerLost) bool { return item.list == listOf(r.item) && item.id == r.item.ID })
 }
 
 // innerLost is an item without a file in one of the lists in a list. Another of them can
@@ -156,6 +157,8 @@ type innerLost struct {
 	// list is empty when the item failed before yt-dlp said which one it is in.
 	list, id, title string
 }
+
+func listOf(item ytdlp.Item) string { return cmp.Or(item.ListID, item.List) }
 
 // lacks notes an item of a list in the list.
 func (r *playlistRun) lacks(lost innerLost) {
@@ -203,7 +206,7 @@ const liveInList = "It is live right now. Open it by itself to record it."
 func (r *playlistRun) live(item ytdlp.Item) {
 	if r.streaming != nil {
 		r.streaming[item.ID] = true
-		r.lacks(innerLost{item.List, item.ID, item.Title})
+		r.lacks(innerLost{listOf(item), item.ID, item.Title})
 	}
 }
 
@@ -222,7 +225,7 @@ func (r *playlistRun) hear(line string) {
 		r.lacks(innerLost{id: match[1]})
 	case match != nil || r.nested && r.item.ID != "":
 		r.trouble[r.item.ID] = line
-		r.lacks(innerLost{r.item.List, r.item.ID, r.item.Title})
+		r.lacks(innerLost{listOf(r.item), r.item.ID, r.item.Title})
 	case r.item.Position > 0 && !r.nested:
 		r.troubleAt[r.item.Position] = line
 	}
