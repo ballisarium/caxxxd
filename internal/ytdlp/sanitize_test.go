@@ -100,7 +100,7 @@ func TestMetadataIsSanitizedOnTheWayIn(t *testing.T) {
 
 func TestDiagnosticLinesAreSanitized(t *testing.T) {
 	events := make(chan RunEvent, 4)
-	writer := &lineWriter{events: events, parse: true}
+	writer := &lineWriter{events: events}
 
 	_, _ = writer.Write([]byte("ERROR: \x1b[31msomething broke\x1b[0m\n"))
 

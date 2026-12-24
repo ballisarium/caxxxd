@@ -52,18 +52,18 @@ func (d Downloader) Start(ctx context.Context, args []string) (<-chan RunEvent, 
 		binary = "yt-dlp"
 	}
 
-	// Both streams are scanned for markers: yt-dlp writes download progress to
-	// stdout but post-processing progress to stderr. Anything without a marker
-	// stays a diagnostic line either way.
+	// yt-dlp writes the finished file to stdout, and errors and the steps that make the
+	// file to stderr. What a line belongs to is told by those before it, so both streams
+	// share one pipe, which keeps their order. Anything without a marker is a diagnostic
+	// line.
 	events := make(chan RunEvent, eventBuffer)
-	stdout := &lineWriter{events: events, parse: true}
-	stderr := &lineWriter{events: events, parse: true}
+	output := &lineWriter{events: events}
 
 	finished := make(chan struct{})
 
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = output
+	cmd.Stderr = output
 	process.ConfigureGroup(cmd)
 	cmd.Cancel = func() error {
 		err := process.TerminateGroup(cmd)
@@ -86,13 +86,12 @@ func (d Downloader) Start(ctx context.Context, args []string) (<-chan RunEvent, 
 	go func() {
 		defer close(events)
 
-		// Wait joins the goroutines copying stdout and stderr, so no further
-		// writes can happen once it returns.
+		// Wait joins the goroutine copying the output, so no further writes can
+		// happen once it returns.
 		err := cmd.Wait()
 		close(finished)
 		takeBack()
-		stdout.flush()
-		stderr.flush()
+		output.flush()
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// A cancelled download is a user decision, not a tool failure.
@@ -123,7 +122,6 @@ func escalate(cmd *exec.Cmd, finished <-chan struct{}) {
 // diagnostics.
 type lineWriter struct {
 	events chan<- RunEvent
-	parse  bool
 	buffer []byte
 }
 
@@ -156,11 +154,9 @@ func (w *lineWriter) flush() {
 
 func (w *lineWriter) emit(line string) {
 	line = strings.TrimRight(line, "\r")
-	if w.parse {
-		if parsed, ok := ParseOutputLine(line); ok {
-			w.events <- RunEvent{Parsed: parsed}
-			return
-		}
+	if parsed, ok := ParseOutputLine(line); ok {
+		w.events <- RunEvent{Parsed: parsed}
+		return
 	}
 	// A diagnostic line is the one thing here written to be read by a person,
 	// which is exactly why it must not be able to redraw the screen it lands on.

@@ -146,6 +146,38 @@ printf 'WARNING: cosmetic\n' >&2
 	}
 }
 
+func TestDownloaderKeepsTheOrderOfBothStreams(t *testing.T) {
+	// The steps come on stderr and the finished file on stdout. A file that seems to
+	// come before its last step passes for one that has failed.
+	binary := fakeBinary(t, `#!/bin/sh
+i=0
+while [ $i -lt 400 ]; do
+  printf '__CAXXXD_POSTPROCESS__finished\tMoveFiles\n' >&2
+  printf '__CAXXXD_FILE__"/tmp/%s.mp3"\n' $i
+  i=$((i+1))
+done
+`)
+	events, err := ytdlp.Downloader{Binary: binary}.Start(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	steps, files := 0, 0
+	for _, event := range drain(t, events, 20*time.Second) {
+		switch event.Parsed.Kind {
+		case ytdlp.EventPostProcess:
+			steps++
+		case ytdlp.EventCompletedFile:
+			files++
+			if steps != files {
+				t.Fatalf("file %d came after %d steps", files, steps)
+			}
+		}
+	}
+	if files != 400 {
+		t.Fatalf("%d files came, want 400", files)
+	}
+}
+
 func TestDownloaderReportsProcessFailure(t *testing.T) {
 	binary := fakeBinary(t, `#!/bin/sh
 printf 'ERROR: Video unavailable\n' >&2
