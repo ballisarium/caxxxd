@@ -54,10 +54,15 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 		return a.nextInQueue(ctx, queueResult{state: resultThere, label: a.completedLabel(), detail: "already there", path: path})
 	}
 	a.queueRunning = false
+	fields := a.fileFields()
+	if old := withNote(path, "old"); fileDelivered(old) {
+		// caxxxd was killed while it made a new one, and did not get to bring it back.
+		fields = append(fields, ui.Field{Label: "Old file", Value: shown(filepath.Base(old)), Whole: true})
+	}
 
 	for {
 		a.screen(stageDownload)
-		a.console.PanelFields("You already have this file", a.fileFields())
+		a.console.PanelFields("You already have this file", fields)
 		picked, pasted, err := a.chooseOrPaste("What now?", []Choice{
 			{Label: "Open file", Detail: "open with your default app", Acts: true},
 			{Label: "Reveal in Finder", Detail: "show the file in Finder", Acts: true},

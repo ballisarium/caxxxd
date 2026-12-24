@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
@@ -67,11 +65,22 @@ func (b begunFile) touched(path string, file os.FileInfo, began time.Time) bool 
 	switch {
 	case !there:
 		return true
-	case pictureFiles[filepath.Ext(path)]:
+	case ytdlp.IsPictureName(path):
 		// The cover comes before the file is announced.
 		return !olderThan(file, began)
 	default:
 		return old.Size() != file.Size() || !old.ModTime().Equal(file.ModTime())
+	}
+}
+
+// conversionBegun marks what the result is being made out of, for as long as that takes.
+// If caxxxd does not live to see its end, the mark tells what a short result is.
+func (a *App) conversionBegun() {
+	if len(a.begun) == 0 || a.recording() {
+		return
+	}
+	if name := a.begun[len(a.begun)-1].name; !a.request().ResultIn(filepath.Ext(name)) {
+		ytdlp.MarkSource(name, true)
 	}
 }
 
@@ -101,9 +110,9 @@ func (a *App) settleUnfinished(began time.Time) {
 			switch {
 			case sameName(path, item.name) && !request.ResultIn(extension):
 				a.kept = true
-				markSource(path)
+				ytdlp.MarkSource(path, false)
 			case !item.touched(path, file, began):
-			case pictureFiles[extension], request.ResultIn(extension) && !sameName(path, item.name) && downloaded:
+			case ytdlp.IsPictureName(path), request.ResultIn(extension) && !sameName(path, item.name) && downloaded:
 				// A cover without its file, or something that was being made out of the
 				// other one.
 				_ = os.Remove(path)
@@ -133,16 +142,3 @@ func (a *App) removeHalfWritten(item begunFile, request ytdlp.DownloadRequest, b
 func sameName(path, other string) bool {
 	return strings.EqualFold(filepath.Ext(path), filepath.Ext(other))
 }
-
-// sourceMark is on a file that was downloaded to make the result out of. yt-dlp goes on
-// from it the next time. One without the mark may be the owner's.
-const sourceMark = "caxxxd.source"
-
-func markSource(path string) { _ = unix.Setxattr(path, sourceMark, []byte("1"), 0) }
-
-func isSource(path string) bool {
-	size, err := unix.Getxattr(path, sourceMark, nil)
-	return err == nil && size > 0
-}
-
-var pictureFiles = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".image": true, ".avif": true, ".gif": true}

@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ballisarium/caxxxd/internal/domain"
 )
 
@@ -36,37 +38,60 @@ func FinishedFile(request DownloadRequest) (string, bool) {
 	return whole, whole != ""
 }
 
-// Pretenders finds the files yt-dlp would take for something they are not. half have the
-// name of a result and are none: caxxxd or the Mac went down while they were made out of
-// what lies next to them. sources have the name of what a result is made out of, and no
-// result next to them. yt-dlp makes one out of such a file and then removes it, whoever
-// it belongs to.
-func Pretenders(request DownloadRequest, items []Entry) (half, sources []string) {
-	see := func(_ Entry, files itemFiles) {
-		half, sources = append(half, files.half...), append(sources, files.sources...)
-	}
-	if request.Playlist {
-		request.eachInList(items, see)
-	} else if entries, err := os.ReadDir(request.OutputDir); err == nil {
-		see(Entry{}, finished(request, request.OutputDir, entries, request.itemID()))
-	}
-	return half, sources
+// Pretenders are the files yt-dlp would take for something they are not, or write over.
+type Pretenders struct {
+	// Half have the name of a result and are none: caxxxd or the Mac went down while they
+	// were made out of what lies next to them. Some have nothing in them yet.
+	Half []string
+	// Sources have the name of what a result is made out of, and no result next to them.
+	// yt-dlp makes one out of such a file and then removes it, whoever it belongs to.
+	Sources []string
+	// Pictures have the name yt-dlp gives the cover, which it removes once it is inside
+	// the file.
+	Pictures []string
 }
 
-// Beside are the other sound and video files with the name of this one.
-func Beside(path string) []string {
+// Add puts the files of others to these.
+func (p *Pretenders) Add(others Pretenders) {
+	p.Half = append(p.Half, others.Half...)
+	p.Sources = append(p.Sources, others.Sources...)
+	p.Pictures = append(p.Pictures, others.Pictures...)
+}
+
+// FindPretenders looks for them where the files of the request go. Those in the lists of
+// a list come from InnerFiles.
+func FindPretenders(request DownloadRequest, items []Entry) (found Pretenders) {
+	if request.Playlist {
+		request.eachInList(items, func(_ Entry, files itemFiles) { found.Add(files.Pretenders) })
+	} else if entries, err := os.ReadDir(request.OutputDir); err == nil {
+		found = finished(request, request.OutputDir, entries, request.itemID()).Pretenders
+	}
+	return found
+}
+
+// Beside are the files next to this one that a new one in its place would use up.
+func Beside(request DownloadRequest, path string) (found Pretenders) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
-		return nil
+		return found
 	}
-	return beside(path, entries)
+	for _, other := range beside(path, entries, isMedia) {
+		if !IsSource(other) {
+			found.Sources = append(found.Sources, other)
+		}
+	}
+	if request.loadsPicture() {
+		found.Pictures = beside(path, entries, IsPictureName)
+	}
+	return found
 }
 
-func beside(path string, entries []os.DirEntry) []string {
+// beside are the other files of a kind with the name of this one.
+func beside(path string, entries []os.DirEntry, kind func(name string) bool) []string {
 	folder, name := filepath.Split(path)
 	var others []string
 	for _, entry := range entries {
-		if entry.Name() != name && isMedia(entry.Name()) && stem(entry.Name()) == stem(name) {
+		if entry.Name() != name && kind(entry.Name()) && stem(entry.Name()) == stem(name) {
 			others = append(others, filepath.Join(folder, entry.Name()))
 		}
 	}
@@ -79,6 +104,49 @@ func isMedia(name string) bool {
 	extension := strings.ToLower(filepath.Ext(name))
 	return videoFiles[extension] || soundFiles[strings.TrimPrefix(extension, ".")]
 }
+
+// IsPictureName reports whether a file is called like a picture, in any of the forms a
+// site has a cover in.
+func IsPictureName(name string) bool {
+	return pictureFiles[strings.ToLower(filepath.Ext(name))]
+}
+
+var pictureFiles = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".image": true, ".avif": true, ".gif": true}
+
+// loadsPicture reports whether yt-dlp saves a picture under the name of the sound file.
+func (request DownloadRequest) loadsPicture() bool {
+	return request.Mode == domain.MediaModeAudio && len(coverArgs(request, request.AudioFormat)) > 0
+}
+
+// sourceMark is on a file that was downloaded to make the result out of. yt-dlp goes on
+// from it the next time. One without the mark may be the owner's.
+const (
+	sourceMark  = "caxxxd.source"
+	sourceKept  = "1"
+	sourceInUse = "2"
+)
+
+// MarkSource says that the file is caxxxd's own. While the result is made out of it, what
+// has the name of the result can be a half of one, also after caxxxd was killed.
+func MarkSource(path string, inUse bool) {
+	state := sourceKept
+	if inUse {
+		state = sourceInUse
+	}
+	// A disk that keeps no marks leaves it one that may be the owner's.
+	_ = unix.Setxattr(path, sourceMark, []byte(state), 0)
+}
+
+func sourceState(path string) string {
+	state := make([]byte, 1)
+	if size, err := unix.Getxattr(path, sourceMark, state); err != nil || size != 1 {
+		return ""
+	}
+	return string(state)
+}
+
+// IsSource reports whether caxxxd has downloaded the file to make a result out of it.
+func IsSource(path string) bool { return sourceState(path) != "" }
 
 // FinishedItems finds the files of a list that are there already, by the place of
 // the item. It is empty for a choice that a name does not tell apart: how large a
@@ -147,18 +215,27 @@ func ItemsToCompare(request DownloadRequest, items []Entry) []int {
 	return slices.Compact(positions)
 }
 
-// InnerFiles finds what the lists in a list have on disk already, by the ID of the item.
-// For videos these are only the ones that may be it, as for ItemsToCompare.
-func InnerFiles(request DownloadRequest, lists []Entry) map[string]string {
+// InnerFile is a file that an item of a list inside the list has. The same item can be in
+// several of them, and gets a file in each.
+type InnerFile struct {
+	// List is empty where the folders do not say which list they belong to.
+	List, ID, Path string
+}
+
+// InnerFiles finds the files that lists in a list have already, which is known by their
+// folders, and the pretenders among them. A list does not say what is in the lists it
+// holds, so items are known by the names of the files. For a video these are the files
+// that may be the wanted ones.
+func InnerFiles(request DownloadRequest, lists []Entry) (there []InnerFile, others Pretenders) {
 	folders, err := os.ReadDir(request.OutputDir)
-	if err != nil || !request.Playlist {
-		return nil
+	if err != nil {
+		return nil, others
 	}
-	known := map[string]bool{}
+	// Some items lie on the page itself, and not in a list of their own.
+	known := map[string]bool{request.itemID(): true}
 	for _, list := range lists {
 		known[cmp.Or(list.ID, list.Page)] = true
 	}
-	found := map[string]string{}
 	for _, folder := range folders {
 		if match := listAtEnd.FindStringSubmatch(folder.Name()); !folder.IsDir() || match == nil || !known[match[1]] {
 			continue
@@ -168,28 +245,58 @@ func InnerFiles(request DownloadRequest, lists []Entry) map[string]string {
 		if err != nil {
 			continue
 		}
+		seen := map[string]bool{}
 		for _, file := range files {
-			for _, match := range idInName.FindAllStringSubmatch(file.Name(), -1) {
-				id := match[1]
-				switch {
-				case found[id] != "":
-				case request.Mode == domain.MediaModeVideo && videoFiles[strings.ToLower(filepath.Ext(file.Name()))]:
-					found[id] = filepath.Join(path, file.Name())
-				case request.Mode == domain.MediaModeAudio:
-					if whole := finished(request, path, files, id).whole; whole != "" {
-						found[id] = whole
+			for _, id := range idsIn(file.Name()) {
+				if request.Mode == domain.MediaModeVideo {
+					if videoFiles[strings.ToLower(filepath.Ext(file.Name()))] {
+						there = append(there, request.InnerFile(id, filepath.Join(path, file.Name())))
 					}
+					continue
+				}
+				if seen[id] || request.Mode != domain.MediaModeAudio {
+					continue
+				}
+				seen[id] = true
+				found := finished(request, path, files, id)
+				others.Add(found.Pretenders)
+				if found.whole != "" {
+					there = append(there, request.InnerFile(id, found.whole))
 				}
 			}
 		}
 	}
-	return found
+	return there, others
+}
+
+// InnerFile is the file of an item, with the list its folder stands for.
+func (request DownloadRequest) InnerFile(id, path string) InnerFile {
+	file := InnerFile{ID: id, Path: path}
+	if match := listAtEnd.FindStringSubmatch(filepath.Base(filepath.Dir(path))); match != nil && !request.anonymous() {
+		file.List = match[1]
+	}
+	return file
 }
 
 var (
-	listAtEnd = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\]$`)
-	idInName  = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\] \[`)
+	listAtEnd  = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\]$`)
+	inBrackets = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\]`)
 )
+
+// idsIn are the parts of a file name that can be the ID of the item: what is in brackets
+// with more brackets after it. A title can have some of its own.
+func idsIn(name string) []string {
+	var ids []string
+	for _, at := range inBrackets.FindAllStringSubmatchIndex(name, -1) {
+		if strings.HasPrefix(name[at[1]:], " [") {
+			ids = append(ids, name[at[2]:at[3]])
+		}
+	}
+	return ids
+}
+
+// PlainID reports whether an ID is the same in the name of a file.
+func PlainID(id string) bool { return plainID.MatchString(id) }
 
 // CompareCommand asks yt-dlp which files the items would become, and downloads nothing. The
 // items are those at the positions, or in the lists of a list those with one of the IDs.
@@ -206,28 +313,40 @@ func CompareCommand(request DownloadRequest, positions []int, ids []string) ([]s
 	return slices.Insert(args, address, "--simulate", "--print", "video:"+itemMarker+itemFields, "--print", "video:"+nameMarker+nameField), nil
 }
 
-// ComparedFile is the file that has the name an item would get, if there is one. A
-// combined stream is announced in the container the site has it in.
-func ComparedFile(request DownloadRequest, name string) (string, bool) {
-	names := []string{name}
+// ComparedFile is the file an item would get, if it is there. A combined stream is
+// announced under the name it has before it is put into the container that was chosen. A
+// file with that name is no result, and tells whether the one next to it is whole.
+func ComparedFile(request DownloadRequest, announced string) (path string, others Pretenders) {
+	there := func(name string) bool {
+		file, err := os.Stat(name)
+		return err == nil && file.Mode().IsRegular()
+	}
+	empty := func(name string) bool {
+		file, err := os.Stat(name)
+		return err == nil && file.Size() == 0
+	}
+	result := announced
 	if container, err := containerName(request.Container); err == nil {
-		names = append(names, strings.TrimSuffix(name, filepath.Ext(name))+"."+container)
+		result = stem(announced) + "." + container
 	}
-	for _, name := range names {
-		if file, err := os.Stat(name); err == nil && file.Mode().IsRegular() && file.Size() > 0 {
-			return name, true
-		}
+	switch {
+	case there(result) && (empty(result) || result != announced && endsBefore(result, announced, false)):
+		others.Half = []string{result}
+	case there(result):
+		return result, others
+	case result != announced && there(announced) && !IsSource(announced):
+		others.Sources = []string{announced}
 	}
-	return "", false
+	return "", others
 }
 
 var videoFiles = map[string]bool{".mkv": true, ".mp4": true, ".webm": true, ".mov": true, ".flv": true, ".ts": true}
 
-// itemFiles is what a folder has of an item: the finished file, and what Pretenders
-// tells about.
+// itemFiles is what a folder has of an item: the finished file, and what passes for a
+// part of it.
 type itemFiles struct {
-	whole         string
-	half, sources []string
+	whole string
+	Pretenders
 }
 
 // finished finds the files of an item.
@@ -239,6 +358,8 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 	var (
 		found   itemFiles
 		results = map[string]bool{}
+		// killed means that caxxxd did not live to clear away what it had loaded.
+		killed bool
 	)
 	type match struct {
 		path string
@@ -249,11 +370,12 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 		name := entry.Name()
 		extension := filepath.Ext(name)
 		result := slices.Contains(extensions, strings.ToLower(extension))
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(stem(name), end) || !result && !(isMedia(name) && request.converted()) {
+		picture := IsPictureName(name) && request.loadsPicture()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(stem(name), end) || !result && !picture && !(isMedia(name) && request.converted()) {
 			continue
 		}
 		file, err := os.Stat(filepath.Join(folder, name))
-		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 {
+		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 && !result {
 			continue
 		}
 		path := filepath.Join(folder, name)
@@ -261,18 +383,29 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 			// Another site has an item with this ID.
 			continue
 		}
-		if !result {
-			found.sources = append(found.sources, path)
+		switch {
+		case picture:
+			found.Pictures = append(found.Pictures, path)
+			continue
+		case !result:
+			state := sourceState(path)
+			if killed = killed || state == sourceInUse; state == "" {
+				found.Sources = append(found.Sources, path)
+			}
 			continue
 		}
 		results[stem(path)] = true
-		if request.halfMade(path, entries, extensions) {
-			found.half = append(found.half, path)
+		if file.Size() == 0 || request.halfMade(path, entries, extensions) {
+			found.Half = append(found.Half, path)
 		} else {
 			matches = append(matches, match{path, file})
 		}
 	}
-	found.sources = slices.DeleteFunc(found.sources, func(path string) bool { return results[stem(path)] })
+	found.Sources = slices.DeleteFunc(found.Sources, func(path string) bool { return results[stem(path)] })
+	if killed || len(matches) > 0 {
+		// It is the cover of that run, or none will come now.
+		found.Pictures = nil
+	}
 	if len(matches) > 0 {
 		found.whole = slices.MaxFunc(matches, func(a, b match) int {
 			return cmp.Compare(a.file.ModTime().UnixNano(), b.file.ModTime().UnixNano())
@@ -301,32 +434,26 @@ func (request DownloadRequest) ResultIn(extension string) bool {
 }
 
 // halfMade reports whether a file ends before the one it was being made out of, which
-// still lies next to it. The same name alone says nothing: the owner may have made the
-// other one out of it, and that one is then the younger.
+// still lies next to it.
 func (request DownloadRequest) halfMade(path string, entries []os.DirEntry, results []string) bool {
-	if !request.converted() {
+	return request.converted() && slices.ContainsFunc(beside(path, entries, isMedia), func(source string) bool {
+		return !slices.Contains(results, strings.ToLower(filepath.Ext(source))) && endsBefore(path, source, request.Mode == domain.MediaModeAudio)
+	})
+}
+
+// endsBefore reports whether caxxxd was killed while it made the result out of the
+// source. Length and age alone say nothing: the owner may have cut the result, or made
+// the other one out of it.
+func endsBefore(result, source string, sound bool) bool {
+	if sourceState(source) != sourceInUse {
 		return false
 	}
-	result, err := os.Stat(path)
-	if err != nil {
+	until, readable := playedUntil(source, sound)
+	if !readable {
 		return false
 	}
-	for _, source := range beside(path, entries) {
-		if slices.Contains(results, strings.ToLower(filepath.Ext(source))) {
-			continue
-		}
-		if file, err := os.Stat(source); err != nil || file.ModTime().After(result.ModTime().Add(2*time.Second)) {
-			continue
-		}
-		whole, readable := playedUntil(source, request.Mode == domain.MediaModeAudio)
-		if !readable {
-			continue
-		}
-		if end, ok := playedUntil(path, request.Mode == domain.MediaModeAudio); !ok || end < whole-1 {
-			return true
-		}
-	}
-	return false
+	end, ok := playedUntil(result, sound)
+	return !ok || end < until-1
 }
 
 // playedUntil is when the last packet of the sound or of the picture ends. What a file

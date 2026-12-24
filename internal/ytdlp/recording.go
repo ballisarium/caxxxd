@@ -17,7 +17,8 @@ const unfinishedMark = ".part"
 
 // UnfinishedFiles are what is left of the file yt-dlp was about to download under that
 // name. Picture and sound can be files of their own, and then one that is complete is
-// left as well.
+// left as well. The same name in another container is another download, which can still
+// be going on in another window.
 func UnfinishedFiles(name string) []string {
 	folder, base := filepath.Split(name)
 	entries, err := os.ReadDir(folder)
@@ -28,7 +29,8 @@ func UnfinishedFiles(name string) []string {
 	for _, entry := range entries {
 		part, unfinished := strings.CutSuffix(entry.Name(), unfinishedMark)
 		of := withoutStream(stem(part))
-		if !unfinished && (of == stem(part) || !isMedia(part)) {
+		whole := of == stem(part)
+		if !unfinished && (whole || !isMedia(part)) || whole && !strings.EqualFold(filepath.Ext(part), filepath.Ext(base)) {
 			continue
 		}
 		file, err := entry.Info()

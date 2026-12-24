@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ballisarium/caxxxd/internal/ui"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
@@ -59,9 +60,10 @@ func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, f
 	r.item, r.reached, r.there, r.stopped = ytdlp.Item{}, 0, nil, false
 	r.trouble, r.troubleAt, r.streaming, r.unlisted = map[string]string{}, map[int]string{}, map[string]bool{}, nil
 
+	counted := r.filesCounted()
 	for _, entry := range entries {
 		path, onDisk := finished[entry.Position]
-		if onDisk && !slices.Contains(r.files, path) && !slices.Contains(r.there, path) {
+		if onDisk && counted.add(path) {
 			r.there = append(r.there, path)
 		}
 		if onDisk || r.has(entry) {
@@ -71,19 +73,51 @@ func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, f
 			}
 		}
 	}
-	return slices.Sorted(maps.Keys(r.done))
-}
-
-// alreadyInside counts the files the lists in a list have already, by the ID of their
-// item, and names the items to leave out.
-func (r *playlistRun) alreadyInside(files map[string]string) (skip []string) {
-	for _, id := range slices.Sorted(maps.Keys(files)) {
-		if !slices.Contains(r.files, files[id]) {
-			r.there = append(r.there, files[id])
-		}
-		skip = append(skip, id)
+	skip = slices.Sorted(maps.Keys(r.done))
+	if nested {
+		// These are known by their files, and the same item in another list has none yet.
+		skip = slices.DeleteFunc(skip, func(line string) bool {
+			_, id, _ := strings.Cut(line, " ")
+			return ytdlp.PlainID(id)
+		})
 	}
 	return skip
+}
+
+// alreadyInside counts the files the lists in a list have already.
+func (r *playlistRun) alreadyInside(files []ytdlp.InnerFile) {
+	counted := r.filesCounted()
+	for _, file := range files {
+		if counted.add(file.Path) {
+			r.there = append(r.there, file.Path)
+		}
+	}
+}
+
+// pathSet knows a file under every form a disk gives its name in. Some take a letter that
+// is written with a mark apart. The files are kept by what else is in their names.
+type pathSet map[string][]string
+
+func (s pathSet) add(path string) (added bool) {
+	key := strings.Map(func(char rune) rune {
+		if char > unicode.MaxASCII || unicode.IsLetter(char) {
+			return -1
+		}
+		return char
+	}, path)
+	if slices.ContainsFunc(s[key], func(other string) bool { return other == path || sameFile(other, path) }) {
+		return false
+	}
+	s[key] = append(s[key], path)
+	return true
+}
+
+func (r *playlistRun) filesCounted() pathSet {
+	counted := pathSet{}
+	for _, path := range slices.Concat(r.files, r.there) {
+		counted.add(path)
+	}
+	return counted
 }
 
 // has reports whether the item has its file. A list can name one item twice.

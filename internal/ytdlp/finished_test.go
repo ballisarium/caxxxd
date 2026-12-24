@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -115,23 +116,33 @@ func TestAHalfMadeFileIsNotTakenForTheResult(t *testing.T) {
 	}
 	request := ytdlp.DownloadRequest{ID: "ID_1-x", Title: "A song", OutputDir: folder, Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}
 	source := sound(".webm", "6")
-	if half, sources := ytdlp.Pretenders(request, nil); len(half) != 0 || !slices.Equal(sources, []string{source}) {
-		t.Fatalf("half made: %q, sources: %q, want the one source", half, sources)
+	if found := ytdlp.FindPretenders(request, nil); len(found.Half) != 0 || !slices.Equal(found.Sources, []string{source}) {
+		t.Fatalf("found %+v, want the one source", found)
 	}
 	result := sound(".mp3", "2")
+	if path, ok := ytdlp.FinishedFile(request); !ok || path != result {
+		t.Fatalf("found %q, want what its owner has cut", path)
+	}
+	ytdlp.MarkSource(source, true)
 	if path, ok := ytdlp.FinishedFile(request); ok {
 		t.Fatalf("%q was still being made out of the file next to it", path)
 	}
-	if half, sources := ytdlp.Pretenders(request, nil); !slices.Equal(half, []string{result}) || len(sources) != 0 {
-		t.Fatalf("half made: %q, sources: %q, want the short one alone", half, sources)
+	if found := ytdlp.FindPretenders(request, nil); !slices.Equal(found.Half, []string{result}) || len(found.Sources) != 0 {
+		t.Fatalf("found %+v, want the short one alone", found)
+	}
+	if err := os.Truncate(result, 0); err != nil {
+		t.Fatal(err)
+	}
+	if found := ytdlp.FindPretenders(request, nil); !slices.Equal(found.Half, []string{result}) {
+		t.Fatalf("found %+v, want the empty one, which yt-dlp takes for whole", found)
 	}
 	// A whole one can have a copy next to it that its owner has made.
 	sound(".mp3", "6")
 	if path, ok := ytdlp.FinishedFile(request); !ok || path != result {
 		t.Fatalf("found %q, want %q", path, result)
 	}
-	if half, sources := ytdlp.Pretenders(request, nil); len(half)+len(sources) != 0 {
-		t.Fatalf("half made: %q, sources: %q, want neither", half, sources)
+	if found := ytdlp.FindPretenders(request, nil); len(found.Half)+len(found.Sources) != 0 {
+		t.Fatalf("found %+v, want nothing", found)
 	}
 	// Some sites give the same ID to different items.
 	request.Title = "Another one"
@@ -164,5 +175,41 @@ func TestANameIsKnownInEveryFormADiskGivesIt(t *testing.T) {
 		if found, ok := ytdlp.FinishedFile(request); ok {
 			t.Errorf("%q was taken for something else", found)
 		}
+	}
+}
+
+func TestAStreamOnItsWayIntoAnotherContainerIsNoResult(t *testing.T) {
+	folder := t.TempDir()
+	request := ytdlp.DownloadRequest{Mode: domain.MediaModeVideo, Container: domain.VideoContainerMKV, Playlist: true, OutputDir: folder}
+	stream := filepath.Join(folder, "A film [1] [360p MKV].mp4")
+	if path, others := ytdlp.ComparedFile(request, stream); path != "" || len(others.Sources) != 0 {
+		t.Fatalf("found %q and %+v in an empty folder", path, others)
+	}
+	if err := os.WriteFile(stream, []byte("media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path, others := ytdlp.ComparedFile(request, stream); path != "" || !slices.Equal(others.Sources, []string{stream}) {
+		t.Fatalf("found %q and %+v, want the owner's file to be kept out of it", path, others)
+	}
+	ytdlp.MarkSource(stream, false)
+	if path, others := ytdlp.ComparedFile(request, stream); path != "" || len(others.Sources) != 0 {
+		t.Fatalf("found %q and %+v, want yt-dlp to go on from its own file", path, others)
+	}
+	film := strings.TrimSuffix(stream, ".mp4") + ".mkv"
+	if err := os.WriteFile(film, []byte("media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if path, _ := ytdlp.ComparedFile(request, stream); path != film {
+		t.Fatalf("found %q, want %q", path, film)
+	}
+	// Another window saves the same film in the other container.
+	for _, name := range []string{"B [2] [360p].mp4.part", "B [2] [360p].mkv.part", "B [2] [360p].f137.mp4.part"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("media"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{filepath.Join(folder, "B [2] [360p].f137.mp4.part"), filepath.Join(folder, "B [2] [360p].mkv.part")}
+	if parts := ytdlp.UnfinishedFiles(filepath.Join(folder, "B [2] [360p].mkv")); !slices.Equal(parts, want) {
+		t.Fatalf("unfinished: %q, want %q", parts, want)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -67,10 +68,11 @@ type DownloadRequest struct {
 	Items []int
 	// Archive is a file that names the items yt-dlp has to leave out.
 	Archive string
-	// Skip are the IDs of items to leave out of the lists in a list, where the site of
-	// an item, which Archive needs, is not known. Only, with IDs of its own, leaves out
-	// all others.
-	Skip, Only []string
+	// Skip are the items to leave out of the lists in a list. Archive knows them by their
+	// site, which is not known here, and would leave them out of every list. Only has the
+	// IDs of the items to look at, and leaves out all others.
+	Skip []InnerFile
+	Only []string
 	// ListItem downloads one item when the link stands for a list.
 	ListItem ListItem
 	// Live is a stream that goes on until the user stops it, and StillLive leaves it
@@ -167,9 +169,6 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		if request.Archive != "" {
 			args = append(args, "--download-archive", request.Archive)
 		}
-		if len(request.Skip) > 0 {
-			filters = append(filters, "id !~= "+anyOf(request.Skip))
-		}
 		if len(request.Only) > 0 {
 			filters = append(filters, "id ~= "+anyOf(request.Only))
 		}
@@ -185,13 +184,14 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 			args = append(args, "--print", "pre_process:"+seenMarker+itemFields)
 		}
 	case request.ListItem.ID != "" && !request.anonymous():
-		id := strings.NewReplacer("&", `\&`, "'", `\'`).Replace(request.ListItem.ID)
-		filters = append(filters, "id = '"+id+"'")
+		filters = append(filters, "id = '"+inFilter.Replace(request.ListItem.ID)+"'")
 	case request.ListItem.Position > 0:
 		args = append(args, "--playlist-items", strconv.Itoa(request.ListItem.Position))
 	}
-	if len(filters) > 0 {
-		args = append(args, "--match-filters", strings.Join(filters, " & "))
+	for _, way := range skipping(request.Skip) {
+		if all := append(slices.Clone(filters), way...); len(all) > 0 {
+			args = append(args, "--match-filters", strings.Join(all, " & "))
+		}
 	}
 
 	switch request.Mode {
@@ -229,14 +229,38 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	return append(args, request.URL), nil
 }
 
+// skipping are the conditions that leave items out of the lists they have a file in. An
+// item has to pass one of the ways: that of its own list, or the last one, which is for
+// all others.
+func skipping(files []InnerFile) (ways [][]string) {
+	ids := map[string][]string{}
+	for _, file := range files {
+		ids[file.List] = append(ids[file.List], file.ID)
+	}
+	var everywhere, others []string
+	if len(ids[""]) > 0 {
+		everywhere = []string{"id !~= " + anyOf(ids[""])}
+		delete(ids, "")
+	}
+	for _, list := range slices.Sorted(maps.Keys(ids)) {
+		name := "'" + inFilter.Replace(list) + "'"
+		ways = append(ways, append(slices.Clone(everywhere), "playlist_id = "+name, "id !~= "+anyOf(ids[list])))
+		others = append(others, "playlist_id != "+name)
+	}
+	return append(ways, append(everywhere, others...))
+}
+
 // anyOf is a pattern for --match-filters that fits any of the IDs.
 func anyOf(ids []string) string {
 	quoted := make([]string, len(ids))
 	for index, id := range ids {
-		quoted[index] = regexp.QuoteMeta(id)
+		quoted[index] = inFilter.Replace(regexp.QuoteMeta(id))
 	}
 	return "'^(?:" + strings.Join(quoted, "|") + ")$'"
 }
+
+// inFilter writes a text for --match-filters, where these end it even inside quotes.
+var inFilter = strings.NewReplacer("&", `\&`, "'", `\'`)
 
 // nameField is the name of the file that is about to be downloaded.
 const nameField = "%(filename)j"

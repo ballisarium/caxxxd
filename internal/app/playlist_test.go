@@ -239,13 +239,30 @@ func TestSongsInTheListsOfAListAreLeftAlone(t *testing.T) {
 	folderOf(t, filepath.Join(s.outputDir, "First [A1]"), "One [11] [MP3].mp3", "Two [12] [M4A].m4a")
 	folderOf(t, filepath.Join(s.outputDir, "Second [second]"), "Three [13] [MP3].mp3")
 	folderOf(t, filepath.Join(s.outputDir, "Not in the list [B1]"), "Four [14] [MP3].mp3")
+	folderOf(t, filepath.Join(s.outputDir, "Artist [artist]"), "A single [HD] [15] [MP3].mp3")
 	s.run()
 
 	s.requireScripted()
-	s.requireDrawn("You already have all of it", "2 files")
-	if filter := s.argumentAfter("--match-filters"); filter != "id !~= '^(?:11|13)$' & !is_live" {
-		t.Fatalf("the tags of the owner are not safe from yt-dlp with %q", filter)
+	s.requireDrawn("You already have all of it", "3 files")
+	// The same song can still be missing from another list.
+	if filters := filtersOf(downloader.args); !slices.Equal(filters, []string{
+		"!is_live & playlist_id = 'A1' & id !~= '^(?:11)$'",
+		"!is_live & playlist_id = 'artist' & id !~= '^(?:15)$'",
+		"!is_live & playlist_id = 'second' & id !~= '^(?:13)$'",
+		"!is_live & playlist_id != 'A1' & playlist_id != 'artist' & playlist_id != 'second'",
+	}) {
+		t.Fatalf("the tags of the owner are not safe from yt-dlp with %q", filters)
 	}
+}
+
+// filtersOf returns the filters of a run. An item has to pass one of them.
+func filtersOf(args []string) (filters []string) {
+	for index, arg := range args[1:] {
+		if args[index] == "--match-filters" {
+			filters = append(filters, arg)
+		}
+	}
+	return filters
 }
 
 func TestAnItemMissingFromTheListsOfAListIsNamed(t *testing.T) {
@@ -283,11 +300,11 @@ func TestVideosInTheListsOfAListAreComparedFirst(t *testing.T) {
 	}
 	downloader.setScripts(append(append(seen("11", "One [11] [720p].mkv"), seen("12", "Two [12] [1080p].mkv")...), doneEvent(nil)), []ytdlp.RunEvent{doneEvent(nil)})
 	var filters []string
-	downloader.onStart = func([]string) { filters = append(filters, s.argumentAfter("--match-filters")) }
+	downloader.onStart = func(args []string) { filters = append(filters, filtersOf(args)...) }
 	s.run()
 
 	s.requireScripted()
-	if want := []string{"id ~= '^(?:11|12|A1)$' & !is_live", "id !~= '^(?:11)$' & !is_live"}; !slices.Equal(filters, want) {
+	if want := []string{"id ~= '^(?:11|12|A1)$' & !is_live", "!is_live & playlist_id = 'A1' & id !~= '^(?:11)$'", "!is_live & playlist_id != 'A1'"}; !slices.Equal(filters, want) {
 		t.Fatalf("yt-dlp ran with %q, want %q", filters, want)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -160,26 +159,42 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 func (a *App) compareItems(ctx context.Context, request ytdlp.DownloadRequest) (stopped bool) {
 	before := a.compared
 	a.compared, a.inner = map[int]string{}, nil
+	if a.pretenders = (ytdlp.Pretenders{}); !a.info.Nested {
+		a.pretenders = ytdlp.FindPretenders(request, a.entries())
+	}
+	same := a.playlist.choice == a.choiceKey()
 	var (
 		positions []int
 		ids       []string
 	)
 	if a.info.Nested {
-		a.inner = ytdlp.InnerFiles(request, a.entries())
-		if request.Mode != domain.MediaModeVideo || len(a.inner) == 0 {
+		candidates, others := ytdlp.InnerFiles(request, a.entries())
+		a.pretenders = others
+		for _, file := range candidates {
+			// An earlier run has seen to its own.
+			if request.Mode != domain.MediaModeVideo || same && slices.Contains(a.playlist.files, file.Path) {
+				a.foundInside(file)
+			}
+		}
+		for _, file := range candidates {
+			if !a.hasInside(file) {
+				ids = append(ids, file.ID)
+			}
+		}
+		if len(ids) == 0 {
 			return false
 		}
-		ids = slices.Sorted(maps.Keys(a.inner))
 		// The lists themselves have to pass as well.
 		for _, list := range a.entries() {
 			if list.ID != "" {
 				ids = append(ids, list.ID)
 			}
 		}
-		a.inner = map[string]string{}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
 	} else {
 		for _, position := range ytdlp.ItemsToCompare(request, a.entries()) {
-			if a.playlist.choice != a.choiceKey() || !a.playlist.at[position] {
+			if !same || !a.playlist.at[position] {
 				positions = append(positions, position)
 			} else if path := before[position]; path != "" {
 				// An earlier run has seen to this one.
@@ -215,17 +230,29 @@ func (a *App) compareItems(ctx context.Context, request ytdlp.DownloadRequest) (
 				spinner.Update(fmt.Sprintf("Looking at what is there already, %d of %d", item.Index, len(positions)))
 			}
 		case ytdlp.EventName:
-			path, ok := ytdlp.ComparedFile(request, event.Parsed.FilePath)
+			path, others := ytdlp.ComparedFile(request, event.Parsed.FilePath)
+			a.pretenders.Add(others)
 			switch {
-			case !ok:
+			case path == "":
 			case a.info.Nested:
-				a.inner[item.ID] = path
+				a.foundInside(request.InnerFile(item.ID, path))
 			case item.Position > 0:
 				a.compared[item.Position] = path
 			}
 		}
 	}
 	return runCtx.Err() != nil
+}
+
+// foundInside notes a file that an item in one of the lists in a list has already.
+func (a *App) foundInside(file ytdlp.InnerFile) {
+	if !a.hasInside(file) {
+		a.inner = append(a.inner, file)
+	}
+}
+
+func (a *App) hasInside(file ytdlp.InnerFile) bool {
+	return slices.ContainsFunc(a.inner, func(other ytdlp.InnerFile) bool { return other.List == file.List && other.ID == file.ID })
 }
 
 // prepareCapture gets a fresh address for a stream found in the browser.
@@ -281,9 +308,23 @@ const (
 func (w *workspace) setAside(path string, until asideUntil) error {
 	kept, err := moveWithoutReplacing(path, withNote(path, "old"))
 	if err != nil {
-		return err
+		return explain(Failure{
+			Category: FailureOutputDirectory,
+			NextStep: "The download would write over " + shown(filepath.Base(path)) + ", and caxxxd could not move it away. It may be locked in Finder. Move it yourself, or choose another folder.",
+			Detail:   err.Error(),
+		})
 	}
 	w.aside = append(w.aside, asideFile{path, kept, until})
+	return nil
+}
+
+// setAllAside does it for several files. A list can name an item twice.
+func (w *workspace) setAllAside(paths []string, until asideUntil) error {
+	for _, path := range slices.Compact(slices.Sorted(slices.Values(paths))) {
+		if err := w.setAside(path, until); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -297,22 +338,20 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 	}
 	sweep(a.outputDir)
 	sweep(os.TempDir())
-	half, sources := ytdlp.Pretenders(*request, a.entries())
+	others, pictures := a.pretenders, alwaysBack
 	if replace {
-		sources = append(sources, ytdlp.Beside(a.replace)...)
-	}
-	for _, path := range half {
-		if err := space.setAside(path, unlessReplaced); err != nil {
-			return space, err
+		others.Add(ytdlp.Beside(*request, a.replace))
+		if request.Cover == domain.CoverBoth {
+			// It comes anew, next to the file.
+			pictures = unlessReplaced
 		}
 	}
-	for _, path := range sources {
-		if isSource(path) {
-			continue
-		}
-		if err := space.setAside(path, alwaysBack); err != nil {
-			return space, err
-		}
+	if err := errors.Join(
+		space.setAllAside(others.Half, unlessReplaced),
+		space.setAllAside(others.Sources, alwaysBack),
+		space.setAllAside(others.Pictures, pictures),
+	); err != nil {
+		return space, err
 	}
 	switch {
 	case a.mode == domain.MediaModeSubtitles || a.mode == domain.MediaModeCover:
@@ -329,7 +368,8 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 			found = a.compared
 		}
 		lines := a.playlist.begin(a.entries(), a.info.Nested, a.choiceKey(), found)
-		request.Skip = a.playlist.alreadyInside(a.inner)
+		a.playlist.alreadyInside(a.inner)
+		request.Skip = a.inner
 		if len(lines) == 0 {
 			return space, nil
 		}
@@ -549,6 +589,9 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				// screen for as long as the merge takes. The view animates and
 				// counts the wait rather than freezing on its last frame.
 				work.note(event.Parsed)
+				if event.Parsed.Stage == "started" && !beforeDownload[event.Parsed.Step] {
+					a.conversionBegun()
+				}
 				phase = "postprocess"
 				if label := a.finishingLabel(event.Parsed.Step); label != "" {
 					show(ui.Sample{Detail: label})

@@ -644,6 +644,47 @@ func TestAFileThatIsThereIsReplacedOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+func TestAPictureWithTheNameOfTheSongIsKept(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(downloader))
+	song, picture := filepath.Join(s.outputDir, "Song, as I call it [77] [MP3].mp3"), filepath.Join(s.outputDir, "Song, as I call it [77] [MP3].jpg")
+	look := folderOf(t, s.outputDir, filepath.Base(picture))
+	downloader.setScript(completedEvent(song), doneEvent(nil))
+	downloader.onStart = func([]string) {
+		if _, err := os.Lstat(picture); err == nil {
+			t.Error("yt-dlp would have put its cover over the picture, and then removed it")
+		}
+	}
+	s.run()
+
+	s.requireDrawn("Download complete")
+	if left := look(); left[filepath.Base(picture)] != filepath.Base(picture) {
+		t.Fatalf("left behind: %v, want the picture as it was", left)
+	}
+}
+
+func TestTheOldFileOfADownloadThatWasKilledIsNamed(t *testing.T) {
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(newFakeDownloader()))
+	folderOf(t, s.outputDir, "Song, as I call it [77] [MP3].mp3", "Song, as I call it [77] [MP3] (old).mp3")
+	s.run()
+	s.requireDrawn("You already have this file", "Old file", "(old).mp3")
+}
+
+func TestAFileThatCannotBeMovedAwayIsNamed(t *testing.T) {
+	downloader := newFakeDownloader(doneEvent(nil))
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(downloader))
+	folderOf(t, s.outputDir, "Song, as I call it [77] [MP3].m4a")
+	if err := os.Chmod(s.outputDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(s.outputDir, 0o700) })
+	s.run()
+	s.requireDrawn("Output directory error", "[MP3].m4a, and caxxxd could not", "locked in Finder")
+	if downloader.runs != 0 {
+		t.Fatal("yt-dlp was started, and would have used the file up")
+	}
+}
+
 func stepEvent(stage, step string) ytdlp.RunEvent {
 	return ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventPostProcess, Stage: stage, Step: step}}
 }
