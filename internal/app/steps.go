@@ -703,7 +703,7 @@ func (a *App) reject(typed, title string, body ...string) {
 }
 
 func (a *App) rangeError(typed string, err error, retry stage) stage {
-	a.reject(typed, "Check the time", err.Error())
+	a.reject(typed, "Check the time", upperFirst(err.Error())+".")
 	return retry
 }
 

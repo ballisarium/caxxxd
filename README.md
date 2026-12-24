@@ -34,7 +34,8 @@ manual installations also need `yt-dlp`, `ffmpeg`, and `ffprobe` on `PATH`.
 paste or type a link in the opening menu. caxxxd looks it up and asks what you
 want out of it: **Video**, **Audio**, **Subtitles**, or **Cover**. then choose a
 quality or a format, check the review, and download. questions with one possible
-answer are not asked. the bar at the top shows which step you are on.
+answer are not asked, and **Same as last time** goes straight to the review with the
+settings of your last download. the bar at the top shows which step you are on.
 
 the opening menu also has **Web page · beta** for media on a page yt-dlp does not
 know, the queue, and the history. **Download folder** and **Browser cookies** show
