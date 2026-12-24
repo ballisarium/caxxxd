@@ -398,7 +398,11 @@ func (a *App) playlistFields(missing int) []ui.Field {
 		fields = append(fields, ui.Field{Label: "Already there", Value: counted(there, "file")})
 	}
 	if missing > 0 {
-		fields = append(fields, ui.Field{Label: "Missing", Value: fmt.Sprintf("%d of %s", missing, counted(len(a.entries()), "item"))})
+		value := fmt.Sprintf("%d of %s", missing, counted(len(a.entries()), "item"))
+		if a.info.Nested {
+			value = counted(missing, "item")
+		}
+		fields = append(fields, ui.Field{Label: "Missing", Value: value})
 	}
 	if len(folders) > 0 {
 		fields = append(fields, ui.Field{Label: "Folder", Value: shown(collapseHome(a.playlistFolder(), a.options.Home))})

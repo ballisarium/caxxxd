@@ -171,6 +171,8 @@ type App struct {
 	litter []string
 	// compared are the videos of a list that are there already, by their place in it.
 	compared map[int]string
+	// inner are the files the lists in a list have already, by the ID of the item.
+	inner map[string]string
 	// notes are what went wrong without spoiling the result, and replace is a file
 	// that is there already and may go.
 	notes         []string

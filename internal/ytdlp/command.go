@@ -67,6 +67,10 @@ type DownloadRequest struct {
 	Items []int
 	// Archive is a file that names the items yt-dlp has to leave out.
 	Archive string
+	// Skip are the IDs of items to leave out of the lists in a list, where the site of
+	// an item, which Archive needs, is not known. Only, with IDs of its own, leaves out
+	// all others.
+	Skip, Only []string
 	// ListItem downloads one item when the link stands for a list.
 	ListItem ListItem
 	// Live is a stream that goes on until the user stops it, and StillLive leaves it
@@ -163,6 +167,12 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		if request.Archive != "" {
 			args = append(args, "--download-archive", request.Archive)
 		}
+		if len(request.Skip) > 0 {
+			filters = append(filters, "id !~= "+anyOf(request.Skip))
+		}
+		if len(request.Only) > 0 {
+			filters = append(filters, "id ~= "+anyOf(request.Only))
+		}
 		args = append(args,
 			"--parse-metadata", "%(playlist_title|)s:^"+shortName(listField, mostTitle),
 			"--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortName(listField, leastTitle),
@@ -217,6 +227,15 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		return args, nil
 	}
 	return append(args, request.URL), nil
+}
+
+// anyOf is a pattern for --match-filters that fits any of the IDs.
+func anyOf(ids []string) string {
+	quoted := make([]string, len(ids))
+	for index, id := range ids {
+		quoted[index] = regexp.QuoteMeta(id)
+	}
+	return "'^(?:" + strings.Join(quoted, "|") + ")$'"
 }
 
 // nameField is the name of the file that is about to be downloaded.

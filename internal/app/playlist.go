@@ -37,6 +37,9 @@ type playlistRun struct {
 	troubleAt map[int]string
 	// streaming are the items that were left out because they are live, by ID.
 	streaming map[string]bool
+	// unlisted are the items of the lists in a list that have one of these. The list
+	// itself does not name them.
+	unlisted []ytdlp.Entry
 
 	previews map[string]bool
 	// stopped says that the user ended the last run before it was through.
@@ -54,7 +57,7 @@ func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, f
 		*r = playlistRun{choice: choice, nested: nested, done: map[string]bool{}, at: map[int]bool{}}
 	}
 	r.item, r.reached, r.there, r.stopped = ytdlp.Item{}, 0, nil, false
-	r.trouble, r.troubleAt, r.streaming = map[string]string{}, map[int]string{}, map[string]bool{}
+	r.trouble, r.troubleAt, r.streaming, r.unlisted = map[string]string{}, map[int]string{}, map[string]bool{}, nil
 
 	for _, entry := range entries {
 		path, onDisk := finished[entry.Position]
@@ -71,6 +74,18 @@ func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, f
 	return slices.Sorted(maps.Keys(r.done))
 }
 
+// alreadyInside counts the files the lists in a list have already, by the ID of their
+// item, and names the items to leave out.
+func (r *playlistRun) alreadyInside(files map[string]string) (skip []string) {
+	for _, id := range slices.Sorted(maps.Keys(files)) {
+		if !slices.Contains(r.files, files[id]) {
+			r.there = append(r.there, files[id])
+		}
+		skip = append(skip, id)
+	}
+	return skip
+}
+
 // has reports whether the item has its file. A list can name one item twice.
 func (r *playlistRun) has(entry ytdlp.Entry) bool {
 	return !r.nested && r.at[entry.Position] || entry.ID != "" && r.done[ytdlp.ArchiveLine(entry.Site, entry.ID)]
@@ -82,7 +97,7 @@ func (r *playlistRun) complete(entries []ytdlp.Entry) bool {
 }
 
 // empty reports whether there is nothing to show for the list.
-func (r *playlistRun) empty() bool { return len(r.done)+len(r.at) == 0 }
+func (r *playlistRun) empty() bool { return len(r.done)+len(r.at)+len(r.there) == 0 }
 
 // next moves on to another item.
 func (r *playlistRun) next(item ytdlp.Item) {
@@ -97,6 +112,14 @@ func (r *playlistRun) got() {
 	}
 	if r.item.ID != "" && r.item.Site != "" {
 		r.done[ytdlp.ArchiveLine(r.item.Site, r.item.ID)] = true
+	}
+	r.unlisted = slices.DeleteFunc(r.unlisted, func(entry ytdlp.Entry) bool { return entry.ID == r.item.ID })
+}
+
+// lacks notes an item of a list in the list.
+func (r *playlistRun) lacks(id, title string) {
+	if r.nested && id != "" && !slices.ContainsFunc(r.unlisted, func(entry ytdlp.Entry) bool { return entry.ID == id }) {
+		r.unlisted = append(r.unlisted, ytdlp.Entry{Position: len(r.unlisted) + 1, ID: id, Title: title})
 	}
 }
 
@@ -139,6 +162,7 @@ const liveInList = "It is live right now. Open it by itself to record it."
 func (r *playlistRun) live(item ytdlp.Item) {
 	if r.streaming != nil {
 		r.streaming[item.ID] = true
+		r.lacks(item.ID, item.Title)
 	}
 }
 
@@ -152,8 +176,12 @@ func (r *playlistRun) hear(line string) {
 	match := troubleWith.FindStringSubmatch(line)
 	switch {
 	case !reportsError(line) || r.trouble == nil:
-	case match != nil:
+	case match != nil && match[1] != r.item.ID:
 		r.trouble[match[1]] = line
+		r.lacks(match[1], "")
+	case match != nil || r.nested && r.item.ID != "":
+		r.trouble[r.item.ID] = line
+		r.lacks(r.item.ID, r.item.Title)
 	case r.item.Position > 0 && !r.nested:
 		r.troubleAt[r.item.Position] = line
 	}
@@ -173,14 +201,22 @@ type lost struct {
 // unexplained is the reason of an item that yt-dlp left out without a word.
 const unexplained = "yt-dlp gave no reason"
 
-// missing are the items without a file. A list of lists does not say what they are.
+// missing are the items without a file. Of a list of lists these are the ones yt-dlp
+// has said something about.
 func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 	if r.nested {
-		return nil
+		lists := entries
+		entries = slices.Clone(r.unlisted)
+		for index := range entries {
+			at := slices.IndexFunc(lists, func(list ytdlp.Entry) bool { return list.ID == entries[index].ID })
+			if at >= 0 && entries[index].Title == "" {
+				entries[index].Title = lists[at].Title
+			}
+		}
 	}
 	var all []lost
 	for _, entry := range entries {
-		if r.has(entry) {
+		if !r.nested && r.has(entry) {
 			continue
 		}
 		item := lost{entry: entry, reason: unexplained, passing: true}

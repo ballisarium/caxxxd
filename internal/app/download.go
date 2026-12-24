@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -60,7 +61,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	if !request.Playlist {
 		a.playlist = playlistRun{}
 	}
-	if stopped := a.compareVideos(ctx, request); stopped {
+	if stopped := a.compareItems(ctx, request); stopped {
 		return a.endStopped(ctx)
 	}
 	space, err := a.openWorkspace(&request, replace)
@@ -152,16 +153,44 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	}
 }
 
-// compareVideos finds the videos of a list that are there already. yt-dlp has to open
-// an item before it can say what its file would be called, so it is asked about those
-// that may be there, and only about them. It does not open them again after that.
-func (a *App) compareVideos(ctx context.Context, request ytdlp.DownloadRequest) (stopped bool) {
-	a.compared = nil
-	positions := ytdlp.ItemsToCompare(request, a.entries())
-	if len(positions) == 0 || a.info.Nested {
-		return false
+// compareItems finds the items of a list that are there already, where that takes more
+// than a look at the names. yt-dlp has to open a video before it can say what its file
+// would be called, so it is asked about those that may be there, and only about them. It
+// does not open them again after that.
+func (a *App) compareItems(ctx context.Context, request ytdlp.DownloadRequest) (stopped bool) {
+	before := a.compared
+	a.compared, a.inner = map[int]string{}, nil
+	var (
+		positions []int
+		ids       []string
+	)
+	if a.info.Nested {
+		a.inner = ytdlp.InnerFiles(request, a.entries())
+		if request.Mode != domain.MediaModeVideo || len(a.inner) == 0 {
+			return false
+		}
+		ids = slices.Sorted(maps.Keys(a.inner))
+		// The lists themselves have to pass as well.
+		for _, list := range a.entries() {
+			if list.ID != "" {
+				ids = append(ids, list.ID)
+			}
+		}
+		a.inner = map[string]string{}
+	} else {
+		for _, position := range ytdlp.ItemsToCompare(request, a.entries()) {
+			if a.playlist.choice != a.choiceKey() || !a.playlist.at[position] {
+				positions = append(positions, position)
+			} else if path := before[position]; path != "" {
+				// An earlier run has seen to this one.
+				a.compared[position] = path
+			}
+		}
+		if len(positions) == 0 {
+			return false
+		}
 	}
-	args, err := ytdlp.CompareCommand(request, positions)
+	args, err := ytdlp.CompareCommand(request, positions, ids)
 	if err != nil {
 		return false
 	}
@@ -174,18 +203,25 @@ func (a *App) compareVideos(ctx context.Context, request ytdlp.DownloadRequest) 
 		// The download itself will say what is wrong.
 		return false
 	}
-	a.compared = map[int]string{}
-	position := 0
+	var item ytdlp.Item
 	for event := range events {
-		if event.Done || event.Log != "" {
-			continue
+		if event.Done {
+			break
 		}
 		switch event.Parsed.Kind {
 		case ytdlp.EventItem:
-			position = event.Parsed.Item.Position
+			item = event.Parsed.Item
+			if len(positions) > 0 {
+				spinner.Update(fmt.Sprintf("Looking at what is there already, %d of %d", item.Index, len(positions)))
+			}
 		case ytdlp.EventName:
-			if path, ok := ytdlp.ComparedFile(request, event.Parsed.FilePath); ok && position > 0 {
-				a.compared[position] = path
+			path, ok := ytdlp.ComparedFile(request, event.Parsed.FilePath)
+			switch {
+			case !ok:
+			case a.info.Nested:
+				a.inner[item.ID] = path
+			case item.Position > 0:
+				a.compared[item.Position] = path
 			}
 		}
 	}
@@ -293,6 +329,7 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 			found = a.compared
 		}
 		lines := a.playlist.begin(a.entries(), a.info.Nested, a.choiceKey(), found)
+		request.Skip = a.playlist.alreadyInside(a.inner)
 		if len(lines) == 0 {
 			return space, nil
 		}

@@ -147,9 +147,54 @@ func ItemsToCompare(request DownloadRequest, items []Entry) []int {
 	return slices.Compact(positions)
 }
 
-// CompareCommand asks yt-dlp which files the items would become, and downloads nothing.
-func CompareCommand(request DownloadRequest, positions []int) ([]string, error) {
-	request.Items, request.Archive = positions, ""
+// InnerFiles finds what the lists in a list have on disk already, by the ID of the item.
+// For videos these are only the ones that may be it, as for ItemsToCompare.
+func InnerFiles(request DownloadRequest, lists []Entry) map[string]string {
+	folders, err := os.ReadDir(request.OutputDir)
+	if err != nil || !request.Playlist {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, list := range lists {
+		known[cmp.Or(list.ID, list.Page)] = true
+	}
+	found := map[string]string{}
+	for _, folder := range folders {
+		if match := listAtEnd.FindStringSubmatch(folder.Name()); !folder.IsDir() || match == nil || !known[match[1]] {
+			continue
+		}
+		path := filepath.Join(request.OutputDir, folder.Name())
+		files, err := os.ReadDir(path)
+		if err != nil {
+			continue
+		}
+		for _, file := range files {
+			for _, match := range idInName.FindAllStringSubmatch(file.Name(), -1) {
+				id := match[1]
+				switch {
+				case found[id] != "":
+				case request.Mode == domain.MediaModeVideo && videoFiles[strings.ToLower(filepath.Ext(file.Name()))]:
+					found[id] = filepath.Join(path, file.Name())
+				case request.Mode == domain.MediaModeAudio:
+					if whole := finished(request, path, files, id).whole; whole != "" {
+						found[id] = whole
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+var (
+	listAtEnd = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\]$`)
+	idInName  = regexp.MustCompile(` \[([A-Za-z0-9_.-]+)\] \[`)
+)
+
+// CompareCommand asks yt-dlp which files the items would become, and downloads nothing. The
+// items are those at the positions, or in the lists of a list those with one of the IDs.
+func CompareCommand(request DownloadRequest, positions []int, ids []string) ([]string, error) {
+	request.Items, request.Only, request.Archive = positions, ids, ""
 	args, err := BuildCommand(request)
 	if err != nil {
 		return nil, err

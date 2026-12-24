@@ -179,6 +179,18 @@ func TestAListOfListsDoesNotClaimToKnowItsSize(t *testing.T) {
 	}
 }
 
+func TestAPageOfPlaylistsIsAListOfLists(t *testing.T) {
+	entry := `{"_type":"url","ie_key":"YoutubeTab","id":"PL1","title":"Talks","url":"https://youtube.example/playlist?list=PL1"}`
+	runner := &listRunner{
+		list:    []byte(`{"_type":"playlist","id":"UC1","title":"Playlists","extractor":"youtube:tab","extractor_key":"YoutubeTab","entries":[` + entry + `]}`),
+		itemErr: errors.New("unavailable"),
+	}
+	info, err := ytdlp.Client{Binary: "yt-dlp", Runner: runner}.Fetch(context.Background(), listURL)
+	if err != nil || !info.Nested {
+		t.Fatalf("Nested = %v (%v): choosing items would choose them in every playlist", info.Nested, err)
+	}
+}
+
 func TestAnEmptyPlaylistOffersNothing(t *testing.T) {
 	runner := &listRunner{list: []byte(`{"_type":"playlist","id":"p","title":"Empty","entries":[]}`)}
 	_, err := ytdlp.Client{Binary: "yt-dlp", Runner: runner}.Fetch(context.Background(), listURL)

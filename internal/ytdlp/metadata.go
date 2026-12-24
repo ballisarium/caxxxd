@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 )
 
@@ -60,6 +63,7 @@ type rawItem struct {
 	IEKey string `json:"ie_key"`
 	// ID is a number on some sites.
 	ID           json.RawMessage `json:"id"`
+	URL          string          `json:"url"`
 	Title        string          `json:"title"`
 	ExtractorKey string          `json:"extractor_key"`
 	Duration     float64         `json:"duration"`
@@ -86,8 +90,12 @@ func (r rawItem) entry() Entry {
 		site = r.ExtractorKey
 	}
 	title := sanitize(r.Title)
+	page := ""
+	if address, err := url.Parse(r.URL); err == nil && idText(r.ID) == "" {
+		page = path.Base(address.Path)
+	}
 	return Entry{
-		Position: r.position, ID: idText(r.ID), Site: site, Title: title, Duration: r.Duration,
+		Position: r.position, ID: idText(r.ID), Page: page, Site: site, Title: title, Duration: r.Duration,
 		Gone: title == "[Private video]" || title == "[Deleted video]",
 	}
 }
@@ -109,9 +117,12 @@ func (r rawItem) opened() bool {
 	return r.Type == "" || r.Type == "video"
 }
 
+// listSite is an extractor that opens lists, by the way yt-dlp names them.
+var listSite = regexp.MustCompile(`(Tab|Playlists?|Set|Albums?|User|Channel|Series|Season|Collections?|List|Category|Course|Search|Artist|Folder)$`)
+
 // items returns what a list holds, without the gaps yt-dlp leaves for items it
 // could not read, and whether any of them may be a list as well: yt-dlp names
-// the extractor of an address it knows to be a single item. A podcast feed names
+// the extractor of an address it knows, and most often that of a single item. A podcast feed names
 // none, but it gives the length of an episode, which no list has.
 func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 	for index, payload := range r.Entries {
@@ -123,7 +134,7 @@ func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 			continue
 		}
 		items = append(items, *item)
-		nested = nested || !item.opened() && item.IEKey == "" && item.Duration <= 0
+		nested = nested || !item.opened() && item.Duration <= 0 && (item.IEKey == "" || listSite.MatchString(item.IEKey))
 	}
 	return items, nested, nil
 }
@@ -257,6 +268,9 @@ type MediaInfo struct {
 type Entry struct {
 	Position int
 	ID       string
+	// Page is the end of the address of an entry without an ID. The list it opens may
+	// have that for an ID.
+	Page     string
 	Site     string
 	Title    string
 	Duration float64

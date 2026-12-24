@@ -205,6 +205,87 @@ func TestSongsThatAreThereAlreadyAreLeftAlone(t *testing.T) {
 	}
 }
 
+// innerLists is a page that lists two albums, the second by its address alone.
+var innerLists = stubRunner{payload: []byte(`{"_type":"playlist","id":"artist","title":"Artist","extractor":"youtube:tab","extractor_key":"YoutubeTab","entries":[
+	{"_type":"url","id":"A1","title":"First","url":"https://a.test/sets/first"},{"_type":"url","url":"https://a.test/album/second"}]}`)}
+
+func TestSongsInTheListsOfAListAreLeftAlone(t *testing.T) {
+	downloader := newFakeDownloader(doneEvent(nil))
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner, o.Downloader = innerLists, downloader
+	})
+	folderOf(t, filepath.Join(s.outputDir, "First [A1]"), "One [11] [MP3].mp3", "Two [12] [M4A].m4a")
+	folderOf(t, filepath.Join(s.outputDir, "Second [second]"), "Three [13] [MP3].mp3")
+	folderOf(t, filepath.Join(s.outputDir, "Not in the list [B1]"), "Four [14] [MP3].mp3")
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("You already have all of it", "2 files")
+	if filter := s.argumentAfter("--match-filters"); filter != "id !~= '^(?:11|13)$' & !is_live" {
+		t.Fatalf("the tags of the owner are not safe from yt-dlp with %q", filter)
+	}
+}
+
+func TestAnItemMissingFromTheListsOfAListIsNamed(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Show what is missing"), pick("‹ Back"), pick("Try the missing"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner, o.Downloader = innerLists, downloader
+	})
+	song := func(name string) ytdlp.RunEvent {
+		return completedEvent(filepath.Join(s.outputDir, "First [A1]", name))
+	}
+	downloader.setScripts([]ytdlp.RunEvent{
+		itemEvent(1, "One", false), song("One [1] [MP3].mp3"),
+		itemEvent(2, "Two", false), logEvent("ERROR: unable to download video data: HTTP Error 404: Not Found"),
+		logEvent("ERROR: [Site] A1: Private video"), doneEvent(errors.New("exit status 1")),
+	}, []ytdlp.RunEvent{itemEvent(2, "Two", false), song("Two [2] [MP3].mp3"), doneEvent(nil)})
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("Some items were not saved", "Missing", "2 items", "Download complete")
+	if missing := s.prompter.menuFor("What is missing"); !slices.Equal(missing, []string{"‹ Back", "1 · Two", "2 · First"}) {
+		t.Fatalf("named as missing: %q", missing)
+	}
+}
+
+func TestVideosInTheListsOfAListAreComparedFirst(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Video"), pick("Best available"), pick("MKV"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner, o.Downloader = innerLists, downloader
+	})
+	folder := filepath.Join(s.outputDir, "First [A1]")
+	folderOf(t, folder, "One [11] [720p].mkv", "Two [12] [360p].mkv")
+	seen := func(id, name string) []ytdlp.RunEvent {
+		return []ytdlp.RunEvent{{Parsed: ytdlp.Event{Kind: ytdlp.EventItem, Item: ytdlp.Item{ID: id, Index: 1, Position: 1}}},
+			{Parsed: ytdlp.Event{Kind: ytdlp.EventName, FilePath: filepath.Join(folder, name)}}}
+	}
+	downloader.setScripts(append(append(seen("11", "One [11] [720p].mkv"), seen("12", "Two [12] [1080p].mkv")...), doneEvent(nil)), []ytdlp.RunEvent{doneEvent(nil)})
+	var filters []string
+	downloader.onStart = func([]string) { filters = append(filters, s.argumentAfter("--match-filters")) }
+	s.run()
+
+	s.requireScripted()
+	if want := []string{"id ~= '^(?:11|12|A1)$' & !is_live", "id !~= '^(?:11)$' & !is_live"}; !slices.Equal(filters, want) {
+		t.Fatalf("yt-dlp ran with %q, want %q", filters, want)
+	}
+}
+
+func TestVideosOfThisRunAreNotLookedAtAgain(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Video"), pick("Best available"), pick("MKV"), pick("Download"), pick("Try the missing"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner, o.Downloader = stubRunner{payload: []byte(`{"_type":"playlist","id":"PL1","title":"Clips","extractor":"youtube:tab","entries":[
+			{"_type":"url","ie_key":"Youtube","id":"1","title":"One"},{"_type":"url","ie_key":"Youtube","id":"2","title":"Two"}]}`)}, downloader
+	})
+	path := filepath.Join(s.outputDir, "Clips [PL1]", "One [1] [720p].mkv")
+	downloader.setScripts([]ytdlp.RunEvent{itemEvent(1, "One", false), completedEvent(path), doneEvent(errors.New("exit status 1"))}, []ytdlp.RunEvent{doneEvent(nil)})
+	s.run()
+
+	s.requireScripted()
+	if s.downloader.runs != 2 || slices.Contains(s.downloader.args, "--simulate") {
+		t.Fatalf("yt-dlp ran %d times, last with %q", s.downloader.runs, s.downloader.args)
+	}
+}
+
 func TestOneItemOfAListIsDownloadedAlone(t *testing.T) {
 	// The link stays that of the list, which may have grown since the lookup.
 	s := newSession(t, script(text(link), pick("Audio"), pick("Original audio"), pick("Download"), pick("Quit")), func(o *app.Options) {
