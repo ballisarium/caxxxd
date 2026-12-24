@@ -110,9 +110,16 @@ func (t streamTable) row(format ytdlp.Format) string {
 func streamChoices(formats []ytdlp.Format, table streamTable) []Choice {
 	choices := make([]Choice, 0, len(formats)+1)
 	for _, format := range formats {
-		choices = append(choices, Choice{Label: table.row(format), Search: fullTable.row(format) + " " + format.Note})
+		choices = append(choices, Choice{Label: table.row(format), Search: fullTable.row(format) + " " + spokenCodecs(format) + " " + format.Note})
 	}
 	return choices
+}
+
+// spokenCodecs are the names people type for the codecs of a stream: H.264 is
+// "avc1" in the table, and "h264" as often as not.
+func spokenCodecs(format ytdlp.Format) string {
+	names := codecName(format.VideoCodec) + " " + codecName(format.AudioCodec)
+	return names + " " + strings.ReplaceAll(names, ".", "")
 }
 
 func resolutionLabel(format ytdlp.Format) string {

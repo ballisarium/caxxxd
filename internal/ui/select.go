@@ -1,18 +1,17 @@
 package ui
 
 import (
-	"bufio"
+	"cmp"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/lithammer/fuzzysearch/fuzzy"
 	"golang.org/x/term"
 )
 
@@ -21,13 +20,17 @@ type MenuItem struct {
 	ID     string
 	Label  string
 	Detail string
-	// Search is what typing looks through when the row shows only a part of it.
-	// Without one, it is the label and the detail.
+	// Search is what typing looks through besides the label and the detail, for
+	// what the row does not show or calls by another name.
 	Search string
 	// Apart sets the item off from the ones above it with an empty row.
 	Apart bool
 	// Quiet is for ways out: present, but not competing with the choices.
 	Quiet bool
+	// Acts is for a row that does something at once, such as starting a download
+	// or opening a file. It does not take an Enter before there was time to see
+	// what the menu offers: that one was meant for the screen before.
+	Acts bool
 }
 
 // menuOptions is how one menu behaves beyond the rows it offers.
@@ -115,61 +118,55 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		return "", io.EOF
 	}
 	items = append([]MenuItem(nil), items...)
-	if term.IsTerminal(int(in.Fd())) {
-		state, err := term.MakeRaw(int(in.Fd()))
-		if err != nil {
-			return "", err
-		}
-		c.setRaw(true)
-		defer func() {
-			_ = term.Restore(int(in.Fd()), state)
-			c.setRaw(false)
-		}()
+	keys, err := c.openPrompt(in)
+	if err != nil {
+		return "", err
 	}
+	defer keys.close()
 	c.hideCursor()
 	defer c.showCursor()
-	if c.clears {
-		_, _ = io.WriteString(c.out, "\x1b[?2004h")
-		defer io.WriteString(c.out, "\x1b[?2004l")
-	}
 
 	matches := rankMenuItems("", items)
-	selected, first, lines := menuIndexForID(matches, items, initialID, 0), 0, 0
+	selected, lines := menuIndexForID(matches, items, initialID, 0), 0
+	page := menuPage{}
 	// Nobody has chosen the first row of a list that is still filling up. The
 	// cursor stays at the top, where the best match is, until a key is pressed.
 	atTop := options.live && !slices.ContainsFunc(items, func(item MenuItem) bool { return item.ID == initialID })
 	query := ""
-	pasting := false
 	var pasted strings.Builder
-	early := len(c.typed) > 0
-	reader := bufio.NewReader(c.promptReader(in))
 	needsDraw := true
+	needs := c.menuSpace(in, prompt, items, options)
 	// replace puts other items in place, staying on the selected one.
 	replace := func(updated []MenuItem) {
 		selectedID := ""
 		if len(matches) > 0 && !atTop {
-			selectedID = items[matches[selected].OriginalIndex].ID
+			selectedID = items[matches[selected]].ID
 		}
 		items = updated
 		matches = rankMenuItems(query, items)
 		selected = menuIndexForID(matches, items, selectedID, selected)
+		needs = c.menuSpace(in, prompt, items, options)
 		needsDraw = true
 	}
 
 	opened, touched, refreshed := time.Now(), time.Now(), time.Now()
 	for {
 		if c.resized() {
-			c.relayout()
-			lines, needsDraw = 0, true
+			c.measure()
+			updated := items
 			if options.layout != nil {
-				var updated []MenuItem
 				prompt, updated = options.layout(c.width)
-				replace(updated)
 			}
+			replace(updated)
+			c.relayout(needs)
+			lines = 0
 		}
 		if needsDraw {
+			if c.makeRoom(needs, lines) {
+				lines = 0
+			}
 			var view []string
-			view, first = c.menuView(in, prompt, items, matches, selected, first, lines, query, options)
+			view, page = c.menuView(in, prompt, items, matches, selected, page.first, lines, query, options)
 			lines = c.drawMenu(in, lines, view)
 			needsDraw = false
 		}
@@ -177,50 +174,46 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		// Waiting is where the menu has time for anything else: a window that
 		// changed size, new items from a live provider, and the next frame of
 		// the wave above it.
+		wait := promptTick
 		moving := c.hero != nil && time.Since(touched) < waveRest
-		if options.live || c.clears {
-			wait := menuRefresh
+		if moving {
+			wait = waveDelay
+		}
+		ready, err := keys.ready(wait)
+		if err != nil {
+			return "", err
+		}
+		if !ready {
 			if moving {
-				wait = waveDelay
+				c.drawWave(c.hero, time.Since(opened).Seconds(), 1)
 			}
-			ready, err := waitPromptInput(in, reader, int(wait/time.Millisecond))
+			if !options.live || time.Since(refreshed) < promptTick {
+				continue
+			}
+			refreshed = time.Now()
+			updated, err := provideItems()
 			if err != nil {
 				return "", err
 			}
-			if !ready && !early {
-				if moving {
-					c.drawWave(c.hero, time.Since(opened).Seconds(), 1)
-				}
-				if !options.live || time.Since(refreshed) < menuRefresh {
-					continue
-				}
-				refreshed = time.Now()
-				updated, err := provideItems()
-				if err != nil {
-					return "", err
-				}
-				updated = append([]MenuItem(nil), updated...)
-				if !slices.Equal(items, updated) {
-					replace(updated)
-				}
-				continue
+			updated = append([]MenuItem(nil), updated...)
+			if !slices.Equal(items, updated) {
+				replace(updated)
 			}
+			continue
 		}
 
-		early = false
-		key, err := readMenuKey(reader)
+		key, err := keys.next()
 		if err != nil {
 			return "", err
 		}
 		touched, atTop = time.Now(), false
-		if key == menuPasteStart || key == menuPasteEnd {
-			pasting = key == menuPasteStart
-			if text := strings.TrimSpace(pasted.String()); !pasting && text != "" {
+		if key == keyPasteEnd {
+			if text := strings.TrimSpace(pasted.String()); text != "" {
 				return "", &ErrPasted{Text: text}
 			}
 			continue
 		}
-		if pasting && options.paste {
+		if keys.pasting && options.paste && key != keyPasteStart {
 			// Anything unprintable stays a break in the text. Dropping it would
 			// join what it separated.
 			if !unicode.IsPrint(key) {
@@ -229,30 +222,47 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 			pasted.WriteRune(key)
 			continue
 		}
-		if pasting && !unicode.IsPrint(key) {
+		if keys.pasting && !unicode.IsPrint(key) {
 			continue
 		}
 		previous := query
 		switch key {
 		case '\x04':
 			return "", io.EOF
-		case '\r', '\n':
-			if len(matches) > 0 {
-				choice := items[matches[selected].OriginalIndex]
-				question, _, _ := strings.Cut(prompt, "\n")
-				answer := indent(c.theme.Slate.Sprint(question+"  ") + c.theme.Ink.Sprint(choice.Label))
-				c.drawMenu(in, lines, nil)
-				c.draw(func() { c.line(truncateVisible(answer, c.width)) })
-				return choice.ID, nil
+		case keyEscape:
+			if query == "" {
+				return "", ErrBack
 			}
-		case menuUp, '\x10':
+			query = ""
+		case '\r', '\n':
+			if len(matches) == 0 {
+				break
+			}
+			choice := items[matches[selected]]
+			if choice.Acts && time.Since(opened) < actingDelay {
+				break
+			}
+			question, _, _ := strings.Cut(prompt, "\n")
+			answer := indent(c.theme.Slate.Sprint(question+"  ") + c.theme.Ink.Sprint(choice.Label))
+			c.drawMenu(in, lines, nil)
+			c.draw(func() { c.line(truncateVisible(answer, c.width)) })
+			return choice.ID, nil
+		case keyUp, '\x10':
 			if len(matches) > 0 {
 				selected = (selected + len(matches) - 1) % len(matches)
 			}
-		case menuDown, '\x0e':
+		case keyDown, '\x0e':
 			if len(matches) > 0 {
 				selected = (selected + 1) % len(matches)
 			}
+		case keyPageUp:
+			selected = max(selected-page.rows, 0)
+		case keyPageDown:
+			selected = max(min(selected+page.rows, len(matches)-1), 0)
+		case keyHome:
+			selected = 0
+		case keyEnd:
+			selected = max(len(matches)-1, 0)
 		case '\x7f', '\b':
 			if query != "" {
 				query = string([]rune(query)[:len([]rune(query))-1])
@@ -266,52 +276,132 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		}
 		if query != previous {
 			matches = rankMenuItems(query, items)
-			selected, first = 0, 0
+			selected, page.first = 0, 0
 		}
 		needsDraw = true
 	}
 }
 
-func rankMenuItems(query string, items []MenuItem) fuzzy.Ranks {
-	texts := make([]string, len(items))
+// actingDelay is how long a menu is on screen before a row that acts takes an
+// Enter. The second one of a double press comes well within it.
+const actingDelay = 300 * time.Millisecond
+
+// rankMenuItems is which items hold every word typed, in their own order, except
+// that the ones someone typing this most likely means come first.
+func rankMenuItems(query string, items []MenuItem) []int {
+	query = strings.ToLower(strings.TrimSpace(query))
+	ranks := make([]int, len(items))
+	matches := make([]int, 0, len(items))
 	for index, item := range items {
-		texts[index] = item.Search
-		if item.Search == "" {
-			texts[index] = item.Label + " " + item.Detail
+		if rank, found := menuRank(query, item); found {
+			ranks[index] = rank
+			matches = append(matches, index)
 		}
 	}
-	matches := fuzzy.RankFindFold(query, texts)
-	if len(matches) != len(items) {
-		sort.Sort(matches)
-	}
+	slices.SortStableFunc(matches, func(a, b int) int { return cmp.Compare(ranks[a], ranks[b]) })
 	return matches
 }
 
-func menuIndexForID(matches fuzzy.Ranks, items []MenuItem, id string, fallback int) int {
+// menuRank is how well an item fits what was typed: as well as the word of it
+// that fits worst.
+func menuRank(query string, item MenuItem) (rank int, found bool) {
+	const (
+		exact = iota
+		wordStart
+		inside
+	)
+	label, detail, search := strings.ToLower(item.Label), strings.ToLower(item.Detail), strings.ToLower(item.Search)
+	if query == label || query == detail || query == search {
+		return exact, true
+	}
+
+	text := label + " " + detail + " " + search
+	named := strings.Fields(label)
+	for _, word := range strings.Fields(query) {
+		switch {
+		case word == detail || word == search || slices.Contains(named, word):
+		case startsWord(text, word):
+			rank = max(rank, wordStart)
+		case strings.Contains(text, word):
+			rank = inside
+		default:
+			return 0, false
+		}
+	}
+	return rank, true
+}
+
+// startsWord reports whether a word of text begins with prefix.
+func startsWord(text, prefix string) bool {
+	between := func(r rune) bool { return !partOfWord(r) }
+	return slices.ContainsFunc(strings.FieldsFunc(text, between), func(word string) bool {
+		return strings.HasPrefix(word, prefix)
+	})
+}
+
+func menuIndexForID(matches []int, items []MenuItem, id string, fallback int) int {
 	if len(matches) == 0 {
 		return 0
 	}
 	for index, match := range matches {
-		if items[match.OriginalIndex].ID == id {
+		if items[match].ID == id {
 			return index
 		}
 	}
 	return clamp(fallback, 0, len(matches)-1)
 }
 
-// menuRefresh is how often a live menu asks its provider for new items. The
-// wait is bounded rather than handed to a reader goroutine, which could go on
-// consuming terminal input after the menu has returned.
-const menuRefresh = 250 * time.Millisecond
+// menuPage is the part of a list that is on screen: its first row, and how many.
+type menuPage struct{ first, rows int }
 
-// menuView lays the menu out as finished lines, and reports the first item it
-// scrolled to.
+// menuLeastRows is how much of a list has to be in view for it to read as one.
+const menuLeastRows = 3
+
+// menuSpace is how much of the window a menu asks for. What it needs at the very
+// least is its question, the selected row, the line with the keys, and the one
+// the cursor rests on.
+func (c *Console) menuSpace(in *os.File, prompt string, items []MenuItem, options menuOptions) space {
+	width := c.menuWidth(in)
+	head := 1 + strings.Count(prompt, "\n")
+	if options.filter {
+		head++
+	}
+	wanted := head + min(len(items), menuLeastRows) + len(c.menuFoot(width, "", options)) + 1
+	label := menuLabelWidth(items, width-2*margin)
+	if slices.ContainsFunc(items, func(item MenuItem) bool {
+		return menuUntold(item, label, width-2*margin) != ""
+	}) {
+		wanted += 2
+	}
+	return space{wanted: wanted, least: head + 3}
+}
+
+// menuFoot is the lines that say what the keys do.
+func (c *Console) menuFoot(width int, query string, options menuOptions) []string {
+	keys := []string{"↑↓", "Move", "Enter", "Select"}
+	switch {
+	case query != "":
+		keys = append(keys, "Esc", "Clear filter")
+	case !options.paste:
+		keys = append(keys, "Esc", "Back")
+	}
+	keys = append(keys, "Ctrl+C", "Quit")
+	// The first line also carries the position in a long list.
+	foot := c.keyLines(width-2*margin-len("  999/999"), keys...)
+	if len(foot) > 1 {
+		foot = append([]string{c.keys(keys[:4]...)}, c.keyLines(width-2*margin, keys[4:]...)...)
+	}
+	return foot
+}
+
+// menuView lays the menu out as finished lines, and reports which part of the
+// list they show.
 //
 // The first line of prompt is the question; any further ones are column
 // headings for the rows. Nothing may push the screen past the bottom of the
 // terminal, because a redraw erases by counting rows up from the cursor: with
 // little room the spacing goes first, and then the list scrolls.
-func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches fuzzy.Ranks, selected, first, drawn int, query string, options menuOptions) ([]string, int) {
+func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches []int, selected, first, drawn int, query string, options menuOptions) ([]string, menuPage) {
 	width := c.menuWidth(in)
 	question, columns, _ := strings.Cut(prompt, "\n")
 
@@ -325,8 +415,12 @@ func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches
 	}
 
 	ordered := make([]MenuItem, len(matches))
+	apart := 0
 	for index, match := range matches {
-		ordered[index] = items[match.OriginalIndex]
+		ordered[index] = items[match]
+		if index > 0 && ordered[index].Apart {
+			apart++
+		}
 	}
 	// The columns are measured over every item, not the matching ones, so the
 	// list does not shift sideways while it is being filtered.
@@ -334,58 +428,43 @@ func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches
 
 	var description []string
 	if len(ordered) > 0 {
-		description = c.menuDescription(ordered[selected], label, width)
+		description = c.menuDescription(ordered[selected], label, width, menuMostLines)
 	}
+	foot := c.menuFoot(width, query, options)
 
-	keys := []string{"↑↓", "Move", "Enter", "Select"}
-	if query != "" {
-		keys = append(keys, "Ctrl+U", "Clear filter")
+	// What is above the menu is spoken for, and so are its question and the line
+	// the cursor rests on. What is left goes to the selected row and the keys,
+	// then to enough rows to choose from, to the rest of the keys, to what the
+	// row had no room for, and only then to more rows and to spacing.
+	left := math.MaxInt
+	if c.rows > 0 {
+		left = c.rows - (c.screenRows - drawn) - len(head) - strings.Count(prompt, "\n") - 1
 	}
-	if !options.paste {
-		keys = append(keys, "Esc", "Back")
+	take := func(wanted int) int {
+		taken := clamp(wanted, 0, max(left, 0))
+		left -= taken
+		return taken
 	}
-	keys = append(keys, "Ctrl+C", "Quit")
-	// The first line also carries the position in a long list.
-	foot := c.keyLines(width-2*margin-len("  999/999"), keys...)
-	if len(foot) > 1 {
-		foot = append([]string{c.keys(keys[:4]...)}, c.keyLines(width-2*margin, keys[4:]...)...)
+	tallest := min(max(options.height, 1), max(len(ordered), 1))
+	left--
+	keyRows := take(1)
+	visible := 1 + take(min(menuLeastRows, tallest)-1)
+	keyRows += take(len(foot) - 1)
+	foot = foot[:keyRows]
+	if shown := take(len(description)); shown < 2 {
+		left += shown
+		description = nil
+	} else if shown < len(description) {
+		description = c.menuDescription(ordered[selected], label, width, shown-1)
 	}
+	roomForBlanks := c.crowding < withoutBlanks
+	var below []string
+	if roomForBlanks {
+		below = make([]string, take(1))
+	}
+	visible += take(tallest - visible)
+	spacious := roomForBlanks && visible >= len(ordered) && 1+apart <= left
 
-	apart := 0
-	for index, item := range ordered {
-		if index > 0 && item.Apart {
-			apart++
-		}
-	}
-	columnRows := 0
-	if columns != "" {
-		columnRows = 1
-	}
-
-	visible := min(max(options.height, 1), max(len(ordered), 1))
-	spacious := visible >= len(ordered)
-	below := []string{""}
-	if _, rows, err := term.GetSize(int(in.Fd())); err == nil && rows > 0 && c.clears {
-		// The question, the selected row and the line the cursor rests on come
-		// first. In a window too short for the rest, the rest gives way.
-		over := func() int {
-			return len(head) + columnRows + len(description) + len(below) + len(foot) + 2 - rows
-		}
-		if over() > 0 {
-			description = nil
-		}
-		if over() > 0 {
-			below = nil
-		}
-		if over() > 0 {
-			foot = foot[:max(len(foot)-over(), 0)]
-		}
-
-		// What is above the menu is spoken for as well.
-		room := rows - (c.screenRows - drawn) - len(head) - columnRows - len(description) - len(below) - len(foot) - 1
-		spacious = spacious && len(ordered)+apart+1 <= room
-		visible = min(visible, max(room, 1))
-	}
 	first = clamp(first, 0, max(len(ordered)-visible, 0))
 	first = clamp(first, max(selected-visible+1, 0), selected)
 
@@ -419,7 +498,7 @@ func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches
 	for _, line := range foot {
 		view = append(view, indent(line))
 	}
-	return view, first
+	return view, menuPage{first: first, rows: visible}
 }
 
 // menuGutter is what separates a label from its explanation.
@@ -428,14 +507,19 @@ const menuGutter = 3
 // menuLabelWidth is the column explanations start on. Only items that have one
 // are aligned: a table row is one long label, and lining a short way back up
 // with it would push its few words off to where the table ends.
+//
+// One long name does not take the explanations away from all the others: it is
+// shortened, and spelled out below the list once it is selected. The names that
+// caxxxd gives itself stay whole in any window.
 func menuLabelWidth(items []MenuItem, room int) int {
+	const own = 24
 	label := 0
 	for _, item := range items {
 		if item.Detail != "" {
 			label = max(label, visibleWidth(item.Label))
 		}
 	}
-	return min(label, room)
+	return min(label, max(room*3/5, own), room)
 }
 
 // menuText is one row as its two halves, together never wider than room. A row
@@ -466,22 +550,32 @@ func (c *Console) menuRow(item MenuItem, label, width int, selected bool) string
 	return indent(style.Sprint(name) + c.theme.Slate.Sprint(detail))
 }
 
-// menuDescription spells the selected item out in full, for when its row had to
-// be shortened.
-func (c *Console) menuDescription(item MenuItem, label, width int) []string {
-	name, detail := menuText(item, label, width-2*margin)
-	text := item.Detail
+// menuMostLines is how much of a description there is room for at most.
+const menuMostLines = 3
+
+// menuUntold is what a row had to shorten, in full, or nothing.
+func menuUntold(item MenuItem, label, room int) string {
+	name, detail := menuText(item, label, room)
 	switch {
 	case strings.TrimRight(name, " ") != strings.TrimRight(item.Label, " "):
-		text = strings.TrimSpace(item.Label + "  " + item.Detail)
-	case detail == item.Detail:
+		return strings.TrimSpace(item.Label + "  " + item.Detail)
+	case detail != item.Detail:
+		return item.Detail
+	}
+	return ""
+}
+
+// menuDescription spells the selected item out in full, for when its row had to
+// be shortened.
+func (c *Console) menuDescription(item MenuItem, label, width, most int) []string {
+	text := menuUntold(item, label, width-2*margin)
+	if text == "" {
 		return nil
 	}
-	const most = 3
 	wrapped := wrap(text, width-2*margin)
 	if len(wrapped) > most {
-		wrapped = wrapped[:most]
-		wrapped[most-1] = Truncate(wrapped[most-1], width-2*margin-2) + " …"
+		fits, _ := cutVisible(wrapped[most-1], width-2*margin-1)
+		wrapped = append(wrapped[:most-1], strings.TrimRight(fits, " ")+"…")
 	}
 	lines := []string{""}
 	for _, line := range wrapped {
@@ -510,49 +604,4 @@ func (c *Console) menuWidth(in *os.File) int {
 		width = min(width, columns-1)
 	}
 	return width
-}
-
-const (
-	menuUp rune = -1 - iota
-	menuDown
-	menuPasteStart
-	menuPasteEnd
-	menuIgnore
-)
-
-func readMenuKey(reader *bufio.Reader) (rune, error) {
-	key, _, err := reader.ReadRune()
-	if err != nil || key != '\x1b' {
-		return key, err
-	}
-	key, _, err = reader.ReadRune()
-	if err != nil || (key != '[' && key != 'O') {
-		return menuIgnore, err
-	}
-	// CSI / SS3 keys may arrive one byte at a time. A bounded sequence also
-	// keeps malformed input from growing an unbounded buffer.
-	var sequence strings.Builder
-	for range 32 {
-		key, _, err = reader.ReadRune()
-		if err != nil {
-			return menuIgnore, err
-		}
-		sequence.WriteRune(key)
-		if key >= '@' && key <= '~' {
-			switch key {
-			case 'A':
-				return menuUp, nil
-			case 'B':
-				return menuDown, nil
-			}
-			switch sequence.String() {
-			case "200~":
-				return menuPasteStart, nil
-			case "201~":
-				return menuPasteEnd, nil
-			}
-			break
-		}
-	}
-	return menuIgnore, nil
 }

@@ -44,9 +44,9 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 		a.screen(stageDownload)
 		a.console.PanelFields("You already have this file", a.fileFields())
 		picked, err := a.prompt.Choose("What now?", []Choice{
-			{Label: "Open file", Detail: "open with your default app"},
-			{Label: "Reveal in Finder", Detail: "show the file in Finder"},
-			{Label: "Download again", Detail: "replace this file with a new one"},
+			{Label: "Open file", Detail: "open with your default app", Acts: true},
+			{Label: "Reveal in Finder", Detail: "show the file in Finder", Acts: true},
+			{Label: "Download again", Detail: "replace this file with a new one", Acts: true},
 			{Label: "Download another", Detail: "choose a new link or web page"},
 			backChoice,
 		}, 0)
@@ -164,8 +164,8 @@ func (a *App) reportSuccess(ctx context.Context) (stage, error) {
 
 		const open, reveal = 0, 1
 		next, picked, err := a.whatNow(ctx, []Choice{
-			{Label: "Open file", Detail: "open with your default app"},
-			{Label: "Reveal in Finder", Detail: "show the file in Finder"},
+			{Label: "Open file", Detail: "open with your default app", Acts: true},
+			{Label: "Reveal in Finder", Detail: "show the file in Finder", Acts: true},
 		})
 		switch {
 		case err != nil || picked < 0:
@@ -186,7 +186,7 @@ func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked
 	more := -1
 	if len(a.queue) > 0 {
 		more = len(choices)
-		choices = append(choices, Choice{Label: "Continue queue", Detail: fmt.Sprintf("%d waiting", len(a.queue))})
+		choices = append(choices, Choice{Label: "Continue queue", Detail: fmt.Sprintf("%d waiting", len(a.queue)), Acts: true})
 	}
 	choices = append(choices, quitChoice)
 
@@ -234,11 +234,11 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 		return func() (stage, bool, error) { return stageDownload, false, act() }
 	}
 	again := row{
-		Choice{Label: "Try the missing ones again", Detail: "keep what is there and ask for the rest"},
+		Choice{Label: "Try the missing ones again", Detail: "keep what is there and ask for the rest", Acts: true},
 		func() (stage, bool, error) { return stageDownload, true, nil },
 	}
 	rows := []row{{
-		Choice{Label: "Open folder", Detail: "show the files in Finder"},
+		Choice{Label: "Open folder", Detail: "show the files in Finder", Acts: true},
 		stay(func() error {
 			if err := a.options.OpenFile(a.playlistFolder()); err != nil {
 				a.carryHint("Could not open Finder. The files are still where it says above.")
@@ -248,7 +248,7 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 	}}
 	switch {
 	case stopped:
-		again.choice = Choice{Label: "Continue", Detail: "keep what is there and go on with the rest"}
+		again.choice = Choice{Label: "Continue", Detail: "keep what is there and go on with the rest", Acts: true}
 		rows = append([]row{again}, rows...)
 	case passing:
 		rows = append([]row{again}, rows...)
@@ -399,7 +399,7 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 
 		choices := make([]Choice, 0, len(ways)+2)
 		for _, way := range ways {
-			choices = append(choices, Choice{Label: way.label, Detail: way.detail})
+			choices = append(choices, Choice{Label: way.label, Detail: way.detail, Acts: way.next == stageDownload})
 		}
 		choices = append(choices,
 			Choice{Label: detailsLabel(details), Detail: "the raw output caxxxd kept", Apart: true},

@@ -20,17 +20,20 @@ var errNoSuchChoice = errors.New("the menu returned an unknown option")
 
 // Choice is one option in a menu. Detail is the quiet half of the row, Search is
 // what typing looks through when the row does not show all of it, Apart starts a
-// new group of rows, and Quiet marks a way out rather than a choice.
+// new group of rows, and Quiet marks a way out rather than a choice. Acts is for
+// a row that does something at once: an Enter pressed too early to have seen the
+// menu does not count there.
 type Choice struct {
 	Label  string
 	Detail string
 	Search string
 	Apart  bool
 	Quiet  bool
+	Acts   bool
 }
 
 func (c Choice) item(id string) ui.MenuItem {
-	return ui.MenuItem{ID: id, Label: c.Label, Detail: c.Detail, Search: c.Search, Apart: c.Apart, Quiet: c.Quiet}
+	return ui.MenuItem{ID: id, Label: c.Label, Detail: c.Detail, Search: c.Search, Apart: c.Apart, Quiet: c.Quiet, Acts: c.Acts}
 }
 
 // Prompter asks the user for one decision at a time.
@@ -88,7 +91,7 @@ func NewTerminalPrompter(console *ui.Console) TerminalPrompter {
 
 // Text asks for one line of input.
 func (p TerminalPrompter) Text(question, hint, initial string) (string, error) {
-	p.console.Heading(question, hint)
+	p.console.Question(question, hint)
 	value, err := p.console.ReadLine(p.in, "  "+p.console.Theme().Glow.Sprint("❯")+" ", initial)
 	p.console.Blank()
 

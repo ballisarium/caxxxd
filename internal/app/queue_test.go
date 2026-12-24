@@ -235,7 +235,7 @@ func TestAskQueueRemovesAnItemOnlyAfterTheUserChoosesRemove(t *testing.T) {
 	if capture.closeCount != 0 {
 		t.Fatal("removing a pending lease closed the active capture")
 	}
-	if len(prompt.questions) != 3 || prompt.questions[0] != "Download queue" || prompt.questions[1] != "Queued item" {
+	if len(prompt.questions) != 3 || prompt.questions[0] != "Download queue" || prompt.questions[1] != "What about it?" {
 		t.Fatalf("queue did not offer inspect and remove screens: %v", prompt.questions)
 	}
 	if got := prompt.offered[1]; !reflect.DeepEqual(got, []string{"Remove from queue", "‹ Back"}) {

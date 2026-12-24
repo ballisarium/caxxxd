@@ -184,17 +184,18 @@ func historyAvailable(entry config.HistoryEntry) bool {
 }
 
 func historyEntryDetail(entry config.HistoryEntry, available bool) string {
-	parts := []string{ui.FormatSize(entry.Size, false)}
-	if entry.Items > 0 {
-		parts = []string{counted(entry.Items, "file"), parts[0]}
+	var parts []string
+	if !available {
+		parts = append(parts, "missing")
 	}
+	if entry.Items > 0 {
+		parts = append(parts, counted(entry.Items, "file"))
+	}
+	parts = append(parts, ui.FormatSize(entry.Size, false))
 	if entry.CompletedAt.IsZero() {
 		parts = append(parts, "time unknown")
 	} else {
 		parts = append(parts, entry.CompletedAt.Local().Format("2006-01-02 15:04"))
-	}
-	if !available {
-		parts = append(parts, "unavailable")
 	}
 	return strings.Join(parts, " · ")
 }

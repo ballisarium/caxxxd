@@ -8,9 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
 
 	"github.com/ballisarium/caxxxd/internal/app"
+	"github.com/ballisarium/caxxxd/internal/browser"
 	"github.com/ballisarium/caxxxd/internal/config"
 	"github.com/ballisarium/caxxxd/internal/deps"
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -47,8 +53,16 @@ func main() {
 		return
 	}
 
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "caxxxd: this is an interactive program. Run it in a terminal window.")
+		os.Exit(1)
+	}
+
 	err = run(initialURL, section, cookies)
+	var told *signalError
 	switch {
+	case errors.As(err, &told):
+		os.Exit(128 + int(told.signal))
 	case errors.Is(err, app.ErrDependenciesMissing):
 		// The missing tools have already been named on screen.
 		os.Exit(1)
@@ -106,6 +120,15 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 	}
 }
 
+// signalError says that caxxxd was told to end, as a closed window does.
+type signalError struct{ signal syscall.Signal }
+
+func (e *signalError) Error() string { return "ended by " + e.signal.String() }
+
+// unwinding is how long the work under way has to end by itself: yt-dlp and ffmpeg
+// stopped, the temporary files gone.
+const unwinding = 5 * time.Second
+
 // run builds the real services and starts the interface.
 func run(initialURL string, section *domain.TimeRange, cookies bool) error {
 	console := ui.NewConsole(os.Stdout)
@@ -124,7 +147,31 @@ func run(initialURL string, section *domain.TimeRange, cookies bool) error {
 		Console:          console,
 	})
 
-	return session.Run(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	console.SetContext(ctx)
+
+	ended := make(chan struct{})
+	defer close(ended)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		told := &signalError{(<-signals).(syscall.Signal)}
+		cancel(told)
+		select {
+		case <-ended:
+		case <-time.After(unwinding):
+			browser.CloseAll()
+			console.Restore()
+			os.Exit(128 + int(told.signal))
+		}
+	}()
+
+	err := session.Run(ctx)
+	if told := context.Cause(ctx); told != nil {
+		return told
+	}
+	return err
 }
 
 // configPath is where preferences live: ~/Library/Application Support on macOS.

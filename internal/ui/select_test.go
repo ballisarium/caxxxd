@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,9 +75,55 @@ func TestTheKeysStayReadableInTheNarrowestWindow(t *testing.T) {
 			t.Fatalf("a menu line is %d columns wide, want at most %d: %q", visibleWidth(line), MinWidth, line)
 		}
 	}
-	for _, key := range []string{"Enter Select", "Ctrl+U Clear filter", "Esc Back", "Ctrl+C Quit"} {
+	for _, key := range []string{"Enter Select", "Esc Clear filter", "Ctrl+C Quit"} {
 		if !strings.Contains(strings.Join(view, "\n"), key) {
 			t.Fatalf("the menu does not say %q:\n%s", key, strings.Join(view, "\n"))
+		}
+	}
+}
+
+func TestOneLongNameLeavesRoomForTheDetails(t *testing.T) {
+	lines := menuLines([]MenuItem{
+		{Label: strings.Repeat("An extremely long title ", 5) + ".mp4", Detail: "missing"},
+		{Label: "Clip number 1.mp4", Detail: "missing"},
+	}, 80-2*margin)
+
+	for _, line := range lines {
+		if !strings.Contains(line, "missing") {
+			t.Fatalf("a long name took the detail away from %q", line)
+		}
+	}
+}
+
+func TestFilteringFindsWhatWasTyped(t *testing.T) {
+	items := []MenuItem{
+		{ID: "nepali", Label: "Nepali · automatic", Detail: "ne"},
+		{ID: "armenian", Label: "Armenian · automatic", Detail: "hy"},
+		{ID: "english", Label: "English · uploaded", Detail: "en"},
+		{ID: "390", Label: "390  video  360p", Search: "390 avc1 1397 kbps"},
+		{ID: "397", Label: "397  video  480p", Search: "397 av01 512 kbps"},
+		{ID: "clip 1", Label: "Clip number 1", Detail: "117.7 MiB"},
+		{ID: "clip 17", Label: "Clip number 17", Detail: "98.0 MiB"},
+	}
+	tests := map[string][]string{
+		"":             {"nepali", "armenian", "english", "390", "397", "clip 1", "clip 17"},
+		"en":           {"english", "armenian"},
+		"EN":           {"english", "armenian"},
+		"397":          {"397", "390"},
+		"17":           {"clip 17", "clip 1"},
+		"auto":         {"nepali", "armenian"},
+		"number clip":  {"clip 1", "clip 17"},
+		"av01 397":     {"397"},
+		"nl":           {},
+		"english avc1": {},
+	}
+	for query, want := range tests {
+		got := []string{}
+		for _, index := range rankMenuItems(query, items) {
+			got = append(got, items[index].ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q finds %q, want %q", query, got, want)
 		}
 	}
 }

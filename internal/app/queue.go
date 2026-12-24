@@ -254,7 +254,8 @@ func (a *App) askQueue() (stage, error) {
 			startIndex = len(choices)
 			choices = append(choices, Choice{
 				Label:  "Start queue",
-				Detail: fmt.Sprintf("download %d reviewed item(s) in order", len(a.queue)),
+				Detail: "download " + counted(len(a.queue), "item") + ", one after the other",
+				Acts:   true,
 			})
 		} else {
 			a.console.Hint("No queued downloads.")
@@ -287,8 +288,9 @@ func (a *App) askQueue() (stage, error) {
 		}
 
 		item := a.queue[itemIndex]
+		a.screen(stageQueue)
 		a.console.PanelFields("Queued item", queueFields(item, a.options.Home))
-		action, err := a.prompt.Choose("Queued item", []Choice{
+		action, err := a.prompt.Choose("What about it?", []Choice{
 			{Label: "Remove from queue", Detail: "discard this reviewed selection"},
 			backChoice,
 		}, 1)
@@ -434,7 +436,7 @@ func (a *App) reportQueue(ctx context.Context) (stage, error) {
 		again := -1
 		if unfinished > 0 {
 			again = 0
-			choices = append(choices, Choice{Label: "Try the unfinished ones again", Detail: counted(unfinished, "download")})
+			choices = append(choices, Choice{Label: "Try the unfinished ones again", Detail: counted(unfinished, "download"), Acts: true})
 		}
 		first := len(choices)
 		for index, result := range a.results {
@@ -556,7 +558,7 @@ func queueDescription(item queuedDownload) string {
 		parts = append(parts, subtitleLabel(item.subtitles), subtitleFormatLabel(item.subtitleFormat))
 	}
 	if item.section != nil {
-		parts = append(parts, item.section.String())
+		parts = append(parts, partLabel(*item.section))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -578,9 +580,6 @@ func queueModeLabel(mode domain.MediaMode) string {
 
 func queueFields(item queuedDownload, home string) []ui.Field {
 	fields := []ui.Field{{Label: "Title", Value: item.info.Title}, {Label: "Selection", Value: queueDescription(item)}}
-	if item.section != nil {
-		fields = append(fields, ui.Field{Label: "Time range", Value: item.section.String()})
-	}
 	if item.outputDir != "" {
 		fields = append(fields, ui.Field{Label: "Folder", Value: collapseHome(item.outputDir, home)})
 	}

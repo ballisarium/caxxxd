@@ -62,10 +62,14 @@ type wave struct {
 }
 
 // openWave reserves a band at the cursor, or reports that this terminal has no
-// room for one. below is how many more rows the screen still needs.
+// room or no use for one. below is how many more rows the screen still needs.
 func (c *Console) openWave(logo bool, below int) (*wave, bool) {
 	columns, rows, ok := c.terminalSize()
 	if !ok || !c.animates || c.width < waveMinWidth || columns <= c.width {
+		return nil, false
+	}
+	if !logo && c.theme == (Theme{}) {
+		// How far it is lit is a matter of colour, and there is none.
 		return nil, false
 	}
 	height, tall := waveRows, waveTallRows
@@ -214,7 +218,7 @@ func (c *Console) water(swells [3]float64, y float64) (byte, Style) {
 
 // terminalSize is the real size of the screen being drawn to, when there is one.
 func (c *Console) terminalSize() (columns, rows int, ok bool) {
-	file, isFile := c.out.(interface{ Fd() uintptr })
+	file, isFile := c.terminal.(interface{ Fd() uintptr })
 	if !isFile || !c.clears {
 		return 0, 0, false
 	}

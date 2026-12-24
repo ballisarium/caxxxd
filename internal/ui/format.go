@@ -88,7 +88,7 @@ func FormatDuration(seconds float64) string {
 // Pad right-pads text to width terminal columns. Go's %-*s pads by bytes, so a
 // cell holding "—" or "…" would come out short and skew a whole table.
 func Pad(text string, width int) string {
-	gap := width - measure.StringWidth(text)
+	gap := width - textWidth(text)
 	if gap <= 0 {
 		return text
 	}
@@ -117,11 +117,10 @@ func Truncate(text string, width int) string {
 	switch {
 	case width <= 0:
 		return ""
-	case measure.StringWidth(text) <= width:
+	case textWidth(text) <= width:
 		return text
-	case width == 1:
-		return "…"
 	default:
-		return measure.Truncate(text, width, "…")
+		shown, _ := cutVisible(text, width-1)
+		return shown + "…"
 	}
 }

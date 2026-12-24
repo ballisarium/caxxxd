@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/browser"
+	"github.com/ballisarium/caxxxd/internal/ui"
 )
 
 const sourceQuestion = "Paste a link, or choose a source"
@@ -53,8 +54,7 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 
 func (a *App) showSources() (stage, error) {
 	a.console.Panel("Supported sources",
-		"Media URL: sites supported by your installed yt-dlp, including",
-		"YouTube, Vimeo, Twitch, TikTok, SoundCloud, and many others.",
+		"Media URL: sites supported by your installed yt-dlp, including YouTube, Vimeo, Twitch, TikTok, SoundCloud, and many others.",
 		"Direct links: video, audio, HLS (.m3u8), and DASH (.mpd).",
 		"Web page · beta: play media in a capture tab, then select a stream.",
 		"Availability depends on the site, your access, and the media format.",
@@ -82,7 +82,7 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 			a.carry("Invalid page URL", "Use an http:// or https:// URL without embedded credentials.")
 			return stageBrowserPage, nil
 		}
-		open, err := a.askCaptureBrowser()
+		open, err := a.askCaptureBrowser(page)
 		if errors.Is(err, ErrBack) {
 			a.screen(stageBrowserPage)
 			continue
@@ -92,10 +92,14 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 		}
 		spinner := a.console.Spinner("Opening the capture browser")
 		defer spinner.Stop()
-		if interrupted(ctx, func(runCtx context.Context) {
+		if interrupted(ctx, spinner, func(runCtx context.Context) {
 			a.capture, err = open(runCtx, page)
 		}) {
-			return stageSource, errQuit
+			if err := a.closeCapture(); err != nil {
+				a.carry("Browser cleanup failed", err.Error())
+			}
+			a.carryHint("Stopped before the browser was ready.")
+			return stageBrowserPage, nil
 		}
 		if err != nil {
 			spinner.Fail("Browser capture could not start")
@@ -114,8 +118,11 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 }
 
 // askCaptureBrowser keeps a canceled port edit inside the browser selection.
-func (a *App) askCaptureBrowser() (func(context.Context, string) (browser.Capture, error), error) {
+func (a *App) askCaptureBrowser(page string) (func(context.Context, string) (browser.Capture, error), error) {
 	for {
+		// A screen of its own: the page above it is answered already.
+		a.screen(stageBrowserPage)
+		a.console.Hint(ui.Truncate(page, a.console.Width()-4))
 		mode, err := a.prompt.Choose("Capture browser", []Choice{
 			{Label: "Separate browser", Detail: "Chrome, Chromium, or Edge · sign in there if needed"},
 			{Label: "My running Chrome", Detail: "existing profile · requires remote debugging"},
@@ -132,9 +139,9 @@ func (a *App) askCaptureBrowser() (func(context.Context, string) (browser.Captur
 		if mode == 1 || mode == 2 {
 			port := 0
 			if mode == 2 {
+				a.screen(stageBrowserPage)
 				value, askErr := a.prompt.Text("Chrome debug port", "Enter the loopback port of your running capture browser. Leave blank to go back.", "")
 				if errors.Is(askErr, ErrBack) || (askErr == nil && strings.TrimSpace(value) == "") {
-					a.screen(stageBrowserPage)
 					continue
 				}
 				if askErr != nil {
@@ -143,7 +150,6 @@ func (a *App) askCaptureBrowser() (func(context.Context, string) (browser.Captur
 				port, err = strconv.Atoi(strings.TrimSpace(value))
 				if err != nil || port < 1 || port > 65535 {
 					a.carry("Invalid browser port", "Use a port between 1 and 65535.")
-					a.screen(stageBrowserPage)
 					continue
 				}
 			}
@@ -192,11 +198,14 @@ func (a *App) askCapture(ctx context.Context) (stage, error) {
 		return stageSource, nil
 	}
 	var selected browser.Selection
-	if interrupted(ctx, func(runCtx context.Context) {
+	spinner := a.console.Spinner("Opening the stream")
+	defer spinner.Stop()
+	if interrupted(ctx, spinner, func(runCtx context.Context) {
 		selected, err = a.capture.Prepare(runCtx, picked)
 	}) {
-		return stageCapture, errQuit
+		return stageCapture, nil
 	}
+	spinner.Stop()
 	if err != nil {
 		a.carry("Could not prepare this stream", err.Error())
 		return stageCapture, nil

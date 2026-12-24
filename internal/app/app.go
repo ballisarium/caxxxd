@@ -317,6 +317,8 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 		}
 		next, err := a.step(ctx, stage)
 		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case errors.Is(err, errQuit), errors.Is(err, ErrInterrupted):
 			if a.keepsQueue() {
 				next = stageQueue
@@ -358,9 +360,14 @@ func (a *App) leave() error {
 // Without this the default signal handling kills the process where it stands,
 // which during a spinner means leaving the cursor hidden and skipping every
 // bit of cleanup on the way out.
-func interrupted(ctx context.Context, work func(context.Context)) bool {
+//
+// Esc on the spinner, if there is one, ends the work as well.
+func interrupted(ctx context.Context, spinner *ui.Spinner, work func(context.Context)) bool {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	if spinner != nil {
+		spinner.OnEscape(stop)
+	}
 
 	work(runCtx)
 	return runCtx.Err() != nil && ctx.Err() == nil
@@ -411,24 +418,16 @@ func (a *App) findTools(ctx context.Context) error {
 	return nil
 }
 
-// confirmTools waits until the tools are known to run.
-func (a *App) confirmTools(ctx context.Context) error {
-	if a.toolCheck == nil {
-		return nil
-	}
-	if interrupted(ctx, func(runCtx context.Context) {
+// toolsRun waits until it is known whether the tools run.
+func (a *App) toolsRun(ctx context.Context) bool {
+	if a.toolCheck != nil {
 		select {
 		case a.dependencies = <-a.toolCheck:
 			a.toolCheck = nil
-		case <-runCtx.Done():
+		case <-ctx.Done():
 		}
-	}) {
-		return errQuit
 	}
-	if a.dependencies.Ready() || ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return a.askForTools(ctx)
+	return a.dependencies.Ready()
 }
 
 // askForTools says what is missing and looks again once it is installed.
@@ -462,7 +461,7 @@ func (a *App) askForTools(ctx context.Context) error {
 		}
 
 		spinner := a.console.Spinner("Looking for yt-dlp and ffmpeg")
-		stopped := interrupted(ctx, func(runCtx context.Context) {
+		stopped := interrupted(ctx, spinner, func(runCtx context.Context) {
 			a.dependencies = a.options.Checker.Check(runCtx)
 		})
 		spinner.Stop()

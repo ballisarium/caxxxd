@@ -1,17 +1,139 @@
 package ui
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/term"
 )
+
+// liveView is what a spinner and the download view have in common: it redraws
+// until it is stopped, and until then the keyboard is its own. There is nothing
+// to answer yet, and what is typed regardless would show up in the middle of the
+// line and then answer whatever is asked next.
+type liveView struct {
+	console *Console
+	stop    chan struct{}
+	running sync.WaitGroup
+	// alarm ends the wait for a key when it is closed. Without the keyboard there
+	// is none.
+	alarm *os.File
+}
+
+// open starts drawing. escape is called for every Esc.
+func (v *liveView) open(c *Console, delay func() time.Duration, draw, escape func()) {
+	stop := make(chan struct{})
+	v.console, v.stop = c, stop
+	c.hideCursor()
+	if wake := v.takeKeyboard(); wake != nil {
+		v.running.Go(func() { v.watchKeys(wake, escape) })
+	}
+	v.running.Go(func() {
+		for {
+			draw()
+			select {
+			case <-stop:
+				return
+			case <-time.After(delay()):
+			}
+		}
+	})
+}
+
+// takeKeyboard returns what tells that the view has been stopped, or nil when
+// there is no keyboard to take.
+func (v *liveView) takeKeyboard() *os.File {
+	c := v.console
+	if !c.clears || c.keyboard == nil || !term.IsTerminal(int(c.keyboard.Fd())) {
+		return nil
+	}
+	wake, alarm, err := os.Pipe()
+	if err != nil {
+		return nil
+	}
+	if err := c.takeInput(c.keyboard, true, silentInput); err != nil {
+		_, _ = wake.Close(), alarm.Close()
+		return nil
+	}
+	v.alarm = alarm
+	return wake
+}
+
+// watchKeys drops what is typed, except that an Esc is passed on. It sleeps in
+// between, so that a view nobody types into costs what its frames do.
+func (v *liveView) watchKeys(wake *os.File, escape func()) {
+	defer wake.Close()
+
+	keyboard := v.console.keyboard
+	// arrived is the start of a key whose rest is missing.
+	var arrived []byte
+	chunk := make([]byte, 256)
+	for {
+		wait, alone := time.Hour, string(arrived) == "\x1b"
+		if alone {
+			wait = escapeWait
+		}
+		ready, err := waitForAny(wait, wake, keyboard)
+		if err != nil || ready == wake {
+			return
+		}
+		if ready == nil {
+			if alone {
+				arrived = nil
+				escape()
+			}
+			continue
+		}
+
+		n, err := keyboard.Read(chunk)
+		if err != nil {
+			return
+		}
+		arrived = append(arrived, chunk[:n]...)
+		for {
+			key, size := decodeKey(arrived)
+			if size == 0 {
+				break
+			}
+			arrived = arrived[size:]
+			if key == keyEscape {
+				escape()
+			}
+		}
+	}
+}
+
+// close ends the drawing and waits for it, so on return the caller owns the
+// writer and the keyboard again.
+func (v *liveView) close() {
+	if v.stop == nil {
+		return
+	}
+	close(v.stop)
+	v.stop = nil
+	if v.alarm != nil {
+		_ = v.alarm.Close()
+	}
+	v.running.Wait()
+	v.console.clearLine()
+	if v.alarm != nil {
+		v.console.giveBackInput()
+	}
+	v.console.showCursor()
+}
 
 // spinnerFrames is the animation the spinner and the waiting line share.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // spinnerDelay is how long one frame stays on screen.
 const spinnerDelay = 90 * time.Millisecond
+
+// stopHintDelay is how long a spinner turns before it says for how long it has,
+// and what to do about it.
+const stopHintDelay = 5 * time.Second
 
 // Spinner is a line that animates while something slow happens and resolves
 // into a single ✔ or ✖, so a finished step reads like a finished panel.
@@ -22,59 +144,64 @@ const spinnerDelay = 90 * time.Millisecond
 // resolves it first — and that is what keeps one goroutine on the writer.
 type Spinner struct {
 	console *Console
+	view    liveView
 
-	mutex   sync.Mutex
-	text    string
-	stop    chan struct{}
-	stopped chan struct{}
+	mutex    sync.Mutex
+	text     string
+	started  time.Time
+	onEscape func()
 }
 
 // Spinner starts a spinner with text next to it.
 func (c *Console) Spinner(text string) *Spinner {
-	spinner := &Spinner{
-		console: c,
-		text:    text,
-		stop:    make(chan struct{}),
-		stopped: make(chan struct{}),
-	}
-
+	spinner := &Spinner{console: c, text: text, started: time.Now()}
 	if !c.animates {
 		// Nothing to animate into: a transcript would keep every frame. The
 		// ✔ or ✖ this resolves into still says what happened.
-		close(spinner.stopped)
 		return spinner
 	}
-
-	c.hideCursor()
-	go spinner.animate()
+	c.makeRoom(oneLine, 0)
+	spinner.view.open(c, func() time.Duration { return spinnerDelay }, spinner.draw, spinner.escaped)
 	return spinner
 }
 
-func (s *Spinner) animate() {
-	defer close(s.stopped)
+// OnEscape has cancel called when Esc is pressed, once, while the spinner goes
+// on: it is for the caller to stop it when the work has ended. cancel must not
+// stop the spinner itself, which waits for cancel to return.
+func (s *Spinner) OnEscape(cancel func()) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.onEscape = cancel
+}
 
-	ticker := time.NewTicker(spinnerDelay)
-	defer ticker.Stop()
+func (s *Spinner) escaped() {
+	s.mutex.Lock()
+	cancel := s.onEscape
+	s.onEscape = nil
+	s.mutex.Unlock()
 
-	for frame := 0; ; frame++ {
-		s.draw(frame)
-		select {
-		case <-s.stop:
-			return
-		case <-ticker.C:
-		}
+	if cancel != nil {
+		cancel()
 	}
 }
 
-func (s *Spinner) draw(frame int) {
+func (s *Spinner) draw() {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
 	if s.console.resized() {
-		s.console.relayout()
+		s.console.relayout(oneLine)
 	}
-	glyph := s.console.theme.Glow.Sprint(spinnerFrames[frame%len(spinnerFrames)])
-	s.console.rewrite(indent(glyph + " " + s.console.theme.Ink.Sprint(s.text)))
+	theme := s.console.theme
+	took := time.Since(s.started)
+	frame := int(took / spinnerDelay)
+	glyph := theme.Glow.Sprint(spinnerFrames[frame%len(spinnerFrames)])
+	waited := ""
+	if took >= stopHintDelay {
+		waited = " · " + FormatETA(int64(took.Seconds())) + " · Ctrl+C to stop"
+	}
+	room := s.console.lineWidth() - margin - 2 - visibleWidth(waited)
+	s.console.rewrite(indent(glyph + " " + theme.Ink.Sprint(truncateVisible(s.text, room)) + theme.Slate.Sprint(waited)))
 }
 
 // Update replaces the message next to the spinner.
@@ -106,18 +233,7 @@ func (s *Spinner) resolve(mark, text string) {
 
 // Stop erases the spinner without saying anything about the outcome. It waits
 // for the animation to end, so on return the caller owns the writer again.
-func (s *Spinner) Stop() {
-	select {
-	case <-s.stopped:
-		return
-	default:
-	}
-
-	close(s.stop)
-	<-s.stopped
-	s.console.clearLine()
-	s.console.showCursor()
-}
+func (s *Spinner) Stop() { s.view.close() }
 
 // patienceDelay is how long a message stays unchanged before the line starts
 // saying how long it has been there. It is the point at which someone watching
@@ -154,6 +270,7 @@ type Sample struct {
 // the spinner never leaves an older version of itself on screen.
 type Progress struct {
 	console *Console
+	view    liveView
 	wave    *wave
 	opened  time.Time
 	lit     float64
@@ -162,29 +279,17 @@ type Progress struct {
 	sample Sample
 	shown  bool
 	since  time.Time
-
-	stop    chan struct{}
-	stopped chan struct{}
 }
 
 // Progress opens the download view. Nothing is drawn until the first Show.
 func (c *Console) Progress() *Progress {
-	progress := &Progress{
-		console: c,
-		opened:  time.Now(),
-		since:   time.Now(),
-		stop:    make(chan struct{}),
-		stopped: make(chan struct{}),
-	}
-
+	progress := &Progress{console: c, opened: time.Now(), since: time.Now()}
 	if !c.animates {
-		close(progress.stopped)
 		return progress
 	}
-
-	c.hideCursor()
+	c.makeRoom(oneLine, 0)
 	progress.openWave()
-	go progress.animate()
+	progress.view.open(c, progress.delay, progress.draw, func() {})
 	return progress
 }
 
@@ -194,19 +299,6 @@ func (p *Progress) openWave() {
 	p.wave = band
 	if ok {
 		p.console.line("")
-	}
-}
-
-func (p *Progress) animate() {
-	defer close(p.stopped)
-
-	for {
-		select {
-		case <-p.stop:
-			return
-		case <-time.After(p.delay()):
-			p.draw()
-		}
 	}
 }
 
@@ -238,18 +330,7 @@ func (p *Progress) Show(sample Sample) {
 
 // Stop clears the line and waits for the animation to end, so on return the
 // caller owns the writer again.
-func (p *Progress) Stop() {
-	select {
-	case <-p.stopped:
-		return
-	default:
-	}
-
-	close(p.stop)
-	<-p.stopped
-	p.console.clearLine()
-	p.console.showCursor()
-}
+func (p *Progress) Stop() { p.view.close() }
 
 func (p *Progress) draw() {
 	p.mutex.Lock()
@@ -259,7 +340,7 @@ func (p *Progress) draw() {
 		return
 	}
 	if p.console.resized() {
-		p.console.relayout()
+		p.console.relayout(oneLine)
 		p.openWave()
 	}
 	if p.wave != nil {

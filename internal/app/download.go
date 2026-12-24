@@ -109,7 +109,7 @@ func (a *App) prepareCapture(ctx context.Context) (stopped bool, err error) {
 	if a.capture == nil {
 		return false, nil
 	}
-	stopped = interrupted(ctx, func(runCtx context.Context) {
+	stopped = interrupted(ctx, nil, func(runCtx context.Context) {
 		selected, prepareErr := a.capture.Prepare(runCtx, a.captureID)
 		if prepareErr != nil {
 			err = explain(Failure{

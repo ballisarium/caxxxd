@@ -1,17 +1,140 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
+
+// ErrClosed ends a prompt that nobody is going to answer: the context of the
+// console was cancelled, or the terminal has been given back.
+var ErrClosed = errors.New("the terminal was closed")
+
+// terminalModes is what this program has changed about the terminal. It lives
+// apart from the prompts, because a signal can end the program while one of them
+// is still waiting.
+type terminalModes struct {
+	mutex sync.Mutex
+	// in is the terminal whose line settings are changed, and before what they
+	// were. Without a change there is none.
+	in     *os.File
+	before *term.State
+	// flush drops what was typed before the settings go back.
+	flush    bool
+	restored bool
+}
+
+// undo puts the line settings back. The caller holds the mutex.
+func (m *terminalModes) undo() {
+	if m.in == nil {
+		return
+	}
+	descriptor := int(m.in.Fd())
+	if m.flush {
+		_ = unix.IoctlSetPointerInt(descriptor, unix.TIOCFLUSH, unix.TCIFLUSH)
+	}
+	_ = term.Restore(descriptor, m.before)
+	m.in, m.before, m.flush = nil, nil, false
+}
+
+// takeInput changes the line settings of the terminal until giveBackInput.
+func (c *Console) takeInput(in *os.File, flush bool, change func(descriptor int) error) error {
+	c.modes.mutex.Lock()
+	defer c.modes.mutex.Unlock()
+
+	if c.modes.restored {
+		return ErrClosed
+	}
+	before, err := term.GetState(int(in.Fd()))
+	if err != nil {
+		return err
+	}
+	if err := change(int(in.Fd())); err != nil {
+		return err
+	}
+	c.modes.in, c.modes.before, c.modes.flush = in, before, flush
+	return nil
+}
+
+func (c *Console) giveBackInput() {
+	c.modes.mutex.Lock()
+	defer c.modes.mutex.Unlock()
+	c.modes.undo()
+}
+
+// setMode switches a mode of the screen, unless the terminal is no longer ours.
+func (c *Console) setMode(code string) {
+	c.modes.mutex.Lock()
+	defer c.modes.mutex.Unlock()
+	if c.clears && !c.modes.restored {
+		_, _ = io.WriteString(c.terminal, code)
+	}
+}
+
+// Restore gives the terminal back as it was found: its line settings, the cursor,
+// and bracketed paste, which nothing about exiting turns off. It is deferred by
+// the program's entry point, and can be called from any goroutine and at any
+// moment, such as by a signal handler while a menu is waiting. That menu then
+// returns ErrClosed, and nothing changes the terminal any more.
+func (c *Console) Restore() {
+	c.modes.mutex.Lock()
+	defer c.modes.mutex.Unlock()
+	if c.modes.restored {
+		return
+	}
+	c.modes.restored = true
+	c.modes.undo()
+	if c.clears {
+		_, _ = io.WriteString(c.terminal, "\x1b[?25h\x1b[?2004l")
+	}
+}
+
+// SetContext makes every menu and text field return ErrClosed once ctx is
+// cancelled, within a quarter of a second. It is for the entry point, before the
+// first of them.
+func (c *Console) SetContext(ctx context.Context) { c.ctx = ctx }
+
+// closed reports whether prompts have to end.
+func (c *Console) closed() bool {
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return true
+	}
+	c.modes.mutex.Lock()
+	defer c.modes.mutex.Unlock()
+	return c.modes.restored
+}
+
+// rawInput hands over every key as it is pressed, Ctrl+C included.
+func rawInput(descriptor int) error {
+	_, err := term.MakeRaw(descriptor)
+	return err
+}
+
+// silentInput shows and collects nothing, and leaves Ctrl+C the one key that
+// still does something. Suspending would stop this program and not the download,
+// which runs in a process group of its own.
+func silentInput(descriptor int) error {
+	settings, err := unix.IoctlGetTermios(descriptor, unix.TIOCGETA)
+	if err != nil {
+		return err
+	}
+	const disabled = 0xff
+	settings.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.IEXTEN
+	settings.Iflag &^= unix.IXON
+	settings.Cc[unix.VSUSP], settings.Cc[unix.VQUIT] = disabled, disabled
+	settings.Cc[unix.VMIN], settings.Cc[unix.VTIME] = 1, 0
+	return unix.IoctlSetTermios(descriptor, unix.TIOCSETA, settings)
+}
 
 // backgroundWait is how long a terminal gets to say what colour it is drawn on.
 // It also has to answer a question every terminal knows, so one that ignores the
@@ -22,7 +145,10 @@ const backgroundWait = 250 * time.Millisecond
 // whether its background is light or dark. It honours NO_COLOR. Colour is for a
 // screen: redirected into a file or a pipe, the same run should read as plain
 // text rather than as a transcript peppered with escape codes.
+//
+// in is also the keyboard that a spinner and a download keep to themselves.
 func (c *Console) MatchTerminal(in *os.File) {
+	c.keyboard = in
 	depth := NoColor
 	if c.clears {
 		depth = colorDepth(os.LookupEnv)
@@ -94,11 +220,10 @@ func (c *Console) askBackground(in *os.File) Background {
 	if in == nil || !term.IsTerminal(int(in.Fd())) {
 		return BackgroundUnknown
 	}
-	state, err := term.MakeRaw(int(in.Fd()))
-	if err != nil {
+	if err := c.takeInput(in, false, rawInput); err != nil {
 		return BackgroundUnknown
 	}
-	defer term.Restore(int(in.Fd()), state)
+	defer c.giveBackInput()
 
 	if _, err := io.WriteString(c.out, "\x1b]11;?\x1b\\\x1b[c"); err != nil {
 		return BackgroundUnknown
@@ -143,24 +268,41 @@ func parseBackground(answer []byte) Background {
 }
 
 // waitReadable waits until there is something to read.
+func waitReadable(in *os.File, timeout time.Duration) (bool, error) {
+	ready, err := waitForAny(timeout, in)
+	return ready == in, err
+}
+
+// waitForAny returns the first of files that has something to read, or nil when
+// none has in time.
 //
 // Not poll: on macOS it refuses /dev/tty, which is what standard input is when a
 // script hands the terminal over with "caxxxd </dev/tty".
-func waitReadable(in *os.File, timeout time.Duration) (bool, error) {
-	descriptor := int(in.Fd())
+func waitForAny(timeout time.Duration, files ...*os.File) (*os.File, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return false, nil
+			return nil, nil
 		}
 		var readable unix.FdSet
-		readable.Set(descriptor)
+		highest := 0
+		for _, file := range files {
+			readable.Set(int(file.Fd()))
+			highest = max(highest, int(file.Fd()))
+		}
 		wait := unix.NsecToTimeval(remaining.Nanoseconds())
-		ready, err := unix.Select(descriptor+1, &readable, nil, nil, &wait)
+		ready, err := unix.Select(highest+1, &readable, nil, nil, &wait)
 		if err == unix.EINTR {
 			continue
 		}
-		return ready > 0, err
+		if err != nil || ready == 0 {
+			return nil, err
+		}
+		for _, file := range files {
+			if readable.IsSet(int(file.Fd())) {
+				return file, nil
+			}
+		}
 	}
 }

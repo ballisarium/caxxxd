@@ -249,9 +249,6 @@ func (a *App) openLink(ctx context.Context, link string) (stage, error) {
 
 // fetchMetadata asks yt-dlp what the link actually is.
 func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
-	if err := a.confirmTools(ctx); err != nil {
-		return stageLink, err
-	}
 	// What went wrong with an earlier item says nothing about this one.
 	a.logs = nil
 
@@ -261,10 +258,14 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	defer spinner.Stop()
 
 	var (
-		info ytdlp.MediaInfo
-		err  error
+		info  ytdlp.MediaInfo
+		err   error
+		ready bool
 	)
-	if interrupted(ctx, func(runCtx context.Context) {
+	if interrupted(ctx, spinner, func(runCtx context.Context) {
+		if ready = a.toolsRun(runCtx); !ready {
+			return
+		}
 		client := a.options.Client
 		client.ConfigFile = a.captureConfig
 		if a.capture != nil {
@@ -278,6 +279,17 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 			return stageCapture, nil
 		}
 		return stageLink, nil
+	}
+	if ctx.Err() != nil {
+		return stageLink, ctx.Err()
+	}
+	if !ready {
+		spinner.Stop()
+		if err := a.askForTools(ctx); err != nil {
+			return stageLink, err
+		}
+		a.screen(a.current)
+		return a.fetchMetadata(ctx)
 	}
 
 	if err != nil {
@@ -1090,8 +1102,8 @@ func (a *App) askReview() (stage, error) {
 		download = "save every item with these settings"
 	}
 	rows := []row{
-		{Choice{Label: "Download", Detail: download}, goTo(stageDownload)},
-		{Choice{Label: "Add to queue", Detail: "save this selection for a later download"}, a.enqueueCurrent},
+		{Choice{Label: "Download", Detail: download, Acts: true}, goTo(stageDownload)},
+		{Choice{Label: "Add to queue", Detail: "save this selection for a later download", Acts: true}, a.enqueueCurrent},
 	}
 	if a.rangeOffered() {
 		choice := Choice{Label: "Save only a part", Detail: "choose where it starts and ends"}

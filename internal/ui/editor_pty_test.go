@@ -235,10 +235,7 @@ func TestTheScreenAboveATypedLineFollowsTheWindow(t *testing.T) {
 }
 
 func TestAPastedLineIsAnAnswerAndNotAnError(t *testing.T) {
-	// x/term reports a line that arrived entirely as a paste by returning
-	// ErrPasteIndicator alongside the text. Pasting a URL is how caxxxd is
-	// normally used, so treating that as a failure would break the app for
-	// its most ordinary input.
+	// Pasting a URL is how caxxxd is normally used.
 	run := startReadLine(t, "▸ Paste a media URL: ", "")
 	run.waitFor("Paste a media URL")
 
@@ -304,6 +301,47 @@ func TestCtrlUClearsTheWholeLine(t *testing.T) {
 	}
 	if line != "https://example.test/right" {
 		t.Fatalf("ReadLine() = %q, want only what was typed after Ctrl+U", line)
+	}
+}
+
+func TestTheCursorMovesByWholeWordsAndCharacters(t *testing.T) {
+	tests := []struct{ initial, keys, want string }{
+		{"one two", "\x1b\x7fX", "one X"},
+		{"one two", "\x1bbX", "one Xtwo"},
+		{"one two", "\x01\x1bfX", "oneX two"},
+		{"one two", "\x1b[D\x15X", "X"},
+		{"~/音楽/映画", "\x1b[D\x7fX", "~/音楽/X画"},
+		{"trip 👩‍👩‍👧", "\x7fX", "trip X"},
+		{"cafe\u0301", "\x7fX", "cafX"},
+		{"שלום", "\x1b[D\x7fX", "שלXם"},
+	}
+	for _, test := range tests {
+		run := startReadLine(t, "Prompt: ", test.initial)
+		run.waitFor("Prompt")
+		run.send(test.keys)
+		if line, err := run.finish(); err != nil || line != test.want {
+			t.Errorf("%q and then %q gave (%q, %v), want %q", test.initial, test.keys, line, err, test.want)
+		}
+	}
+}
+
+func TestALongLinkStaysOnOneRow(t *testing.T) {
+	link := "https://example.test/watch?list=" + strings.Repeat("0123456789", 60) + "&end=here"
+	run := startReadLine(t, "❯ ", "")
+	run.waitFor("❯ ")
+	run.send("\x1b[200~" + link + "\x1b[201~")
+	run.waitFor("end=here")
+	run.send("\x01")
+	run.waitFor("https://example.test/watch")
+	line, err := run.finish()
+	if err != nil || line != link {
+		t.Fatalf("ReadLine() = (%q, %v), want all of the link", line, err)
+	}
+	for _, row := range strings.FieldsFunc(run.output(), func(r rune) bool { return r == '\r' || r == '\n' }) {
+		row = strings.NewReplacer("\x1b7", "", "\x1b8", "").Replace(controlCodes.ReplaceAllString(row, ""))
+		if width := visibleWidth(row); width > 80 {
+			t.Fatalf("a row is %d columns wide: %q", width, row)
+		}
 	}
 }
 

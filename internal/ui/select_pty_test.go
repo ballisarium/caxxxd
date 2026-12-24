@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -284,6 +285,7 @@ func TestTheScreenAboveASpinnerFollowsTheWindow(t *testing.T) {
 func TestAWindowCanChangeSizeAsADownloadOpens(t *testing.T) {
 	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
 		console.widthPinned = false
+		console.SetTheme(NewTheme(TrueColor, BackgroundDark))
 		console.Screen()
 		progress := console.Progress()
 		defer progress.Stop()
@@ -304,6 +306,7 @@ func TestAResizedDownloadIsLaidOutAgain(t *testing.T) {
 	stop := make(chan struct{})
 	run := startTerminalPrompt(t, func(console *Console, _ *os.File) (string, error) {
 		console.widthPinned = false
+		console.SetTheme(NewTheme(TrueColor, BackgroundDark))
 		console.Screen()
 		console.Heading("Example Video", "Ctrl+C stops the download")
 		progress := console.Progress()
@@ -320,4 +323,112 @@ func TestAResizedDownloadIsLaidOutAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.requireFits(45, "Example Video", "50%")
+}
+
+func TestEscapeClearsAFilterBeforeItGoesBack(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		return console.SelectItems(in, "Subtitles", []MenuItem{{ID: "en", Label: "English"}, {ID: "de", Label: "German"}}, "en", 8, true)
+	})
+	run.waitFor("Type to filter")
+	run.send("ger")
+	run.waitFor("Clear filter")
+	drawn := len(run.output())
+	run.send("\x1b")
+	for deadline := time.Now().Add(3 * time.Second); !strings.Contains(run.output()[drawn:], "Type to filter"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Esc did not clear the filter:\n%q", run.output()[drawn:])
+		}
+	}
+	run.send("\x1b")
+	select {
+	case result := <-run.result:
+		if !errors.Is(result.err, ErrBack) {
+			t.Fatalf("the second Esc returned %v, want Back", result.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the second Esc did not go back")
+	}
+}
+
+func TestALongMenuMovesByPages(t *testing.T) {
+	options := make([]string, 40)
+	for index := range options {
+		options[index] = "Track " + strconv.Itoa(index)
+	}
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		selected, err := console.Select(in, "Choose a track", options, 0, 8, true)
+		return strconv.Itoa(selected), err
+	})
+	run.waitFor("1/40")
+	for _, step := range []struct{ key, position string }{
+		{"\x1b[6~", "9/40"}, {"\x1b[F", "40/40"}, {"\x1b[5~", "32/40"}, {"\x1b[H", "1/40"}, {"\x1b[6~\x1b[6~", "17/40"},
+	} {
+		drawn := len(run.output())
+		run.send(step.key)
+		for deadline := time.Now().Add(3 * time.Second); !strings.Contains(run.output()[drawn:], " "+step.position); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q did not lead to %s:\n%q", step.key, step.position, run.output()[drawn:])
+			}
+		}
+	}
+	if selected, err := run.finish(); err != nil || selected != "16" {
+		t.Fatalf("menu returned (%q, %v), want two pages down", selected, err)
+	}
+}
+
+func TestARowThatActsWaitsToBeSeen(t *testing.T) {
+	typed := make(chan struct{})
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		<-typed
+		return console.SelectItems(in, "Start?", []MenuItem{{ID: "now", Label: "Download", Acts: true}, {ID: "back", Label: "Back"}}, "now", 8, false)
+	})
+	// The second half of a double press, already there when the menu opens.
+	run.send("\r")
+	close(typed)
+	run.waitFor("Start?")
+	select {
+	case result := <-run.result:
+		t.Fatalf("an Enter from the screen before chose %q", result.line)
+	case <-time.After(actingDelay + 50*time.Millisecond):
+	}
+	if selected, err := run.finish(); err != nil || selected != "now" {
+		t.Fatalf("menu returned (%q, %v), want the row that acts", selected, err)
+	}
+}
+
+func TestAShortWindowKeepsWhatTheScreenIsFor(t *testing.T) {
+	for _, window := range []pty.Winsize{{Rows: 15, Cols: 40}, {Rows: 12, Cols: 80}} {
+		run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+			console.widthPinned = false
+			if err := pty.Setsize(in, &window); err != nil {
+				return "", err
+			}
+			console.SetSteps("Link", "Media", "Format", "Review", "Download")
+			console.Screen()
+			console.Step(5)
+			console.Heading("Example Video", "Example Channel")
+			console.Alert("Not enough disk space", "Free some space or choose another folder.")
+			return console.SelectItems(in, "What now?", []MenuItem{
+				{ID: "again", Label: "Try again", Detail: "resume the same download where supported"},
+				{ID: "folder", Label: "Change download folder", Detail: "~/Downloads/caxxxd"},
+				{ID: "details", Label: "Show details", Detail: "the raw output"},
+				{ID: "quit", Label: "Quit"},
+			}, "again", 16, false)
+		})
+		run.waitFor("Try again")
+		if _, err := run.finish(); err != nil {
+			t.Fatal(err)
+		}
+
+		output := run.output()
+		screen, _, _ := strings.Cut(output[strings.LastIndex(output, "\x1b[2J"):], "A\r\x1b[J")
+		for _, needed := range []string{"Not enough disk space", "Free some space", "What now?", "❯ ", "Try again", "Select"} {
+			if !strings.Contains(screen, needed) {
+				t.Errorf("a window of %dx%d lost %q:\n%q", window.Cols, window.Rows, needed, screen)
+			}
+		}
+		if rows := strings.Count(screen, "\n") + 1; rows > int(window.Rows) {
+			t.Errorf("the screen is %d rows tall in a window of %dx%d:\n%q", rows, window.Cols, window.Rows, screen)
+		}
+	}
 }

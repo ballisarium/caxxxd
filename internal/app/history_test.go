@@ -117,7 +117,7 @@ func TestAskHistoryListsUnavailableFileAndRepeatRestoresSettings(t *testing.T) {
 	if item.Label != filepath.Base(path) {
 		t.Fatalf("history label = %q, want basename %q", item.Label, filepath.Base(path))
 	}
-	if !strings.Contains(item.Detail, "unavailable") || !strings.Contains(item.Detail, ui.FormatSize(int64(len("verified media")), false)) || !strings.Contains(item.Detail, completedAt.Local().Format("2006-01-02 15:04")) {
+	if !strings.HasPrefix(item.Detail, "missing") || !strings.Contains(item.Detail, ui.FormatSize(int64(len("verified media")), false)) || !strings.Contains(item.Detail, completedAt.Local().Format("2006-01-02 15:04")) {
 		t.Fatalf("history detail does not describe missing file, size, and time: %q", item.Detail)
 	}
 	for _, choice := range prompt.menus[1] {

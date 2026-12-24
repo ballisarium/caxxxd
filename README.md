@@ -41,8 +41,9 @@ straight to the media URL prompt.
 use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits.
 Esc cancels a URL, folder, browser port, or clip edit without applying it.
 an empty media URL also returns to the opening menu. long lists support
-typing to filter and Ctrl+U to clear the filter. a list that does not fit the
-window scrolls and shows your position. when a row is shortened, its selected
+typing to filter, and Esc clears the filter before it goes back. a list that
+does not fit the window scrolls and shows your position; Page Up, Page Down,
+Home, and End move through it. when a row is shortened, its selected
 description appears below the list. the interface supports terminals from 40
 columns wide; the animated wave needs 65 and is left out of smaller windows.
 after a successful download, **Open file** launches the default app and
@@ -226,6 +227,7 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
 ### controls and output
 
 - `↑` / `↓` select; `Enter` confirms; typing filters long menus.
+- in a text field, `Option` with an arrow or Backspace works by whole words.
 - `Ctrl+U` clears a text field; `Ctrl+C` exits from any prompt or menu,
   including after Escape or a partial paste. during a download, it cancels
   the operation and returns to the review screen.

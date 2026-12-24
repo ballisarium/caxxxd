@@ -97,6 +97,57 @@ func TestPanelsKeepTheirBorderWhateverIsInThem(t *testing.T) {
 	}
 }
 
+func TestTheEdgeOfACardIsPlacedByColumn(t *testing.T) {
+	// Terminals do not agree on how wide these are.
+	console, output := newTestConsole(t)
+	console.SetClearScreens(true)
+	for _, title := range []string{"🇯🇵 Tokyo", "I ❤️ you 1️⃣", "समुद्र के किनारे"} {
+		output.Reset()
+		console.PanelFields("Media", []Field{{Label: "Title", Value: title}})
+		if row := strings.Split(output.String(), "\n")[1]; !strings.Contains(row, "\x1b[80G│") {
+			t.Errorf("the edge next to %q is not at the last column: %q", title, row)
+		}
+	}
+	for _, character := range []string{"🇯🇵", "❤️", "1️⃣", "👩‍👩‍👧"} {
+		if width := visibleWidth(character); width != 2 {
+			t.Errorf("%q counts as %d columns, want 2", character, width)
+		}
+	}
+}
+
+func TestEveryRowOfACardIsAsWideAsTheCard(t *testing.T) {
+	console, output := newTestConsole(t)
+	console.SetTheme(NewTheme(TrueColor, BackgroundDark))
+	coloured := console.Theme().Ink.Sprint("The best streams of this source are " + strings.Repeat("Opus and AV1 ", 8))
+
+	for width := MinWidth; width <= MaxWidth; width++ {
+		console.SetWidth(width)
+		output.Reset()
+		console.Notice("Notice", coloured, "broken\nbefore it was given to the card")
+		for _, row := range strings.Split(strings.TrimSpace(output.String()), "\n") {
+			if got := visibleWidth(row); got != width {
+				t.Fatalf("a row is %d columns wide in a card of %d: %q", got, width, row)
+			}
+		}
+	}
+}
+
+func TestDirectionMarksAreNotDrawn(t *testing.T) {
+	console, output := newTestConsole(t)
+	const title = "\u202bשלום\u202c \u2066clip \u202e4pm"
+
+	console.Heading(title, title)
+	console.PanelFields(title, []Field{{Label: "Title", Value: title}})
+	console.Text(title)
+
+	if strings.ContainsAny(output.String(), "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") {
+		t.Fatalf("a mark that turns the rest of the row around was sent:\n%q", output.String())
+	}
+	if !strings.Contains(output.String(), "שלום clip 4pm") {
+		t.Fatalf("the text itself is gone:\n%q", output.String())
+	}
+}
+
 func TestFieldsAlignTheirValues(t *testing.T) {
 	console, _ := newTestConsole(t)
 
@@ -224,7 +275,7 @@ func TestNothingThatExplainsIsCutShort(t *testing.T) {
 	console.Text("Saved to " + path)
 	console.Hint("Completed in " + path)
 	console.Bullets([]string{"ERROR: could not write to " + path})
-	for _, line := range console.menuDescription(MenuItem{Label: "Download folder", Detail: path}, 15, MinWidth) {
+	for _, line := range console.menuDescription(MenuItem{Label: "Download folder", Detail: path}, 15, MinWidth, menuMostLines) {
 		console.line(line)
 	}
 
@@ -395,6 +446,21 @@ func TestSpinnerFailureIsMarkedDifferently(t *testing.T) {
 
 	if !strings.Contains(output.String(), "✖ that link did not resolve") {
 		t.Fatalf("a failed spinner should be marked as one:\n%q", output.String())
+	}
+}
+
+func TestALongLookupSaysHowToStopIt(t *testing.T) {
+	console, output := newTestConsole(t)
+
+	spinner := console.Spinner("Asking yt-dlp what this is")
+	spinner.mutex.Lock()
+	spinner.started = time.Now().Add(-12 * time.Second)
+	spinner.mutex.Unlock()
+	time.Sleep(spinnerDelay * 3)
+	spinner.Stop()
+
+	if !strings.Contains(output.String(), "Asking yt-dlp what this is · 12s · Ctrl+C to stop") {
+		t.Fatalf("the spinner did not say how long it has taken:\n%q", output.String())
 	}
 }
 
