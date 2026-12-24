@@ -72,6 +72,11 @@ func (r *playlistRun) has(entry ytdlp.Entry) bool {
 	return !r.nested && r.at[entry.Position] || entry.ID != "" && r.done[ytdlp.ArchiveLine(entry.Site, entry.ID)]
 }
 
+// complete reports whether every item has its file.
+func (r *playlistRun) complete(entries []ytdlp.Entry) bool {
+	return !r.nested && len(entries) > 0 && !slices.ContainsFunc(entries, func(entry ytdlp.Entry) bool { return !r.has(entry) })
+}
+
 // empty reports whether there is nothing to show for the list.
 func (r *playlistRun) empty() bool { return len(r.done)+len(r.at) == 0 }
 
@@ -255,9 +260,6 @@ func counted(number int, noun string) string {
 	}
 	return fmt.Sprintf("%d %ss", number, noun)
 }
-
-// entries are the items of the list that were asked for.
-func (a *App) entries() []ytdlp.Entry { return a.info.Entries }
 
 // choiceKey tells apart the runs of a list that make different files.
 func (a *App) choiceKey() string {

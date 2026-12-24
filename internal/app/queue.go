@@ -141,19 +141,21 @@ func (capture *managedCapture) Close() error {
 }
 
 type queuedDownload struct {
-	url         string
-	info        ytdlp.MediaInfo
-	mode        domain.MediaMode
-	maxHeight   int
-	container   domain.VideoContainer
-	audioFormat domain.AudioFormat
-	manual      manualSelection
-	subtitle    ytdlp.SubtitleTrack
-	cover       domain.CoverUse
-	outputDir   string
-	section     *domain.TimeRange
-	captureID   int
-	capture     *managedCapture
+	url            string
+	info           ytdlp.MediaInfo
+	mode           domain.MediaMode
+	maxHeight      int
+	container      domain.VideoContainer
+	audioFormat    domain.AudioFormat
+	manual         manualSelection
+	subtitles      []ytdlp.SubtitleTrack
+	subtitleFormat domain.SubtitleFormat
+	items          []int
+	cover          domain.CoverUse
+	outputDir      string
+	section        *domain.TimeRange
+	captureID      int
+	capture        *managedCapture
 }
 
 // selection is what has been chosen, with a lease of its own on the browser.
@@ -167,19 +169,21 @@ func (a *App) selection() (queuedDownload, error) {
 		captureID = 0
 	}
 	return queuedDownload{
-		url:         a.url,
-		info:        cloneMediaInfo(a.info),
-		mode:        a.mode,
-		maxHeight:   a.maxHeight,
-		container:   a.container,
-		audioFormat: a.audioFormat,
-		manual:      a.manual,
-		subtitle:    a.subtitle,
-		cover:       a.cover,
-		outputDir:   a.outputDir,
-		section:     cloneTimeRange(a.options.Section),
-		captureID:   captureID,
-		capture:     capture,
+		url:            a.url,
+		info:           cloneMediaInfo(a.info),
+		mode:           a.mode,
+		maxHeight:      a.maxHeight,
+		container:      a.container,
+		audioFormat:    a.audioFormat,
+		manual:         a.manual,
+		subtitles:      a.subtitles,
+		subtitleFormat: a.subtitleFormat,
+		items:          a.items,
+		cover:          a.cover,
+		outputDir:      a.outputDir,
+		section:        cloneTimeRange(a.options.Section),
+		captureID:      captureID,
+		capture:        capture,
 	}, nil
 }
 
@@ -203,7 +207,7 @@ func (a *App) enqueueCurrent() (stage, error) {
 	a.mode = ""
 	a.repeated = false
 	a.restoreChoices()
-	a.subtitle = ytdlp.SubtitleTrack{}
+	a.subtitles, a.items = nil, nil
 	a.clearManualSelection()
 	if !a.sectionFixed {
 		a.options.Section = nil
@@ -328,7 +332,8 @@ func (a *App) startNextQueued() (stage, error) {
 	a.container = item.container
 	a.audioFormat = item.audioFormat
 	a.manual = item.manual
-	a.subtitle = item.subtitle
+	a.subtitles, a.subtitleFormat = item.subtitles, item.subtitleFormat
+	a.items = item.items
 	a.cover = item.cover
 	a.outputDir = item.outputDir
 	a.options.Section = cloneTimeRange(item.section)
@@ -338,7 +343,7 @@ func (a *App) startNextQueued() (stage, error) {
 	if item.capture != nil {
 		a.capture = item.capture
 	}
-	a.completedPath, a.covers, a.notes = "", nil, nil
+	a.completedPath, a.others, a.covers, a.notes = "", nil, nil, nil
 	a.playlist = playlistRun{}
 	a.failure = Failure{}
 	a.logs = nil
@@ -532,7 +537,11 @@ func queueTitle(info ytdlp.MediaInfo) string {
 func queueDescription(item queuedDownload) string {
 	parts := []string{queueModeLabel(item.mode)}
 	if item.info.Playlist {
-		parts = append(parts, itemsLabel(item.info))
+		if len(item.items) > 0 {
+			parts = append(parts, fmt.Sprintf("%d of %s", len(item.items), itemsLabel(item.info)))
+		} else {
+			parts = append(parts, itemsLabel(item.info))
+		}
 	}
 	switch item.mode {
 	case domain.MediaModeVideo:
@@ -544,7 +553,7 @@ func queueDescription(item queuedDownload) string {
 	case domain.MediaModeAudio:
 		parts = append(parts, audioFormatLabel(item.audioFormat))
 	case domain.MediaModeSubtitles:
-		parts = append(parts, subtitleLabel(item.subtitle))
+		parts = append(parts, subtitleLabel(item.subtitles), subtitleFormatLabel(item.subtitleFormat))
 	}
 	if item.section != nil {
 		parts = append(parts, item.section.String())
@@ -565,20 +574,6 @@ func queueModeLabel(mode domain.MediaMode) string {
 	default:
 		return "Media"
 	}
-}
-
-func subtitleLabel(track ytdlp.SubtitleTrack) string {
-	name := track.Name
-	if name == "" {
-		name = track.Language
-	}
-	if name == "" {
-		name = "selected track"
-	}
-	if track.Automatic {
-		return name + " · automatic"
-	}
-	return name + " · uploaded"
 }
 
 func queueFields(item queuedDownload, home string) []ui.Field {

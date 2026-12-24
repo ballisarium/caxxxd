@@ -663,3 +663,39 @@ func TestAFailedConversionOnAFullDiskIsNotBlamedOnFfmpeg(t *testing.T) {
 	}).run()
 	s.requireDrawn("Not enough disk space")
 }
+
+func TestSeveralLanguagesAreSavedTogetherWithTheirTimes(t *testing.T) {
+	downloader := newFakeDownloader(logEvent("ERROR: Unable to download video subtitles for 'de': HTTP Error 429: Too Many Requests"), doneEvent(errors.New("exit status 1")))
+	downloader.onStart = func(args []string) {
+		for language, said := range map[string]string{"en": "Hello", "ru": "Привет"} {
+			path := filepath.Join(argumentAfter(args, "-P"), "Talk [7]."+language+".srt")
+			if err := os.WriteFile(path, []byte("1\n00:00:01,000 --> 00:00:02,000\n"+said+"\n"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	s := newSession(t, script(
+		text(link), pick("Subtitles"), pick("English · uploaded"),
+		pick("Several languages"), pick("  Russian"), pick("  German"), pick("Done"), pick("Save as SRT with times"),
+		pick("Download"), pick("Quit"),
+	), func(o *app.Options) {
+		o.Client.Runner = stubRunner{payload: []byte(`{"id":"7","title":"Talk","extractor_key":"Youtube","duration":30,"subtitles":{
+			"en":[{"ext":"vtt","name":"English"}],"de":[{"ext":"vtt","name":"German"}]},
+			"automatic_captions":{"ru":[{"ext":"vtt","name":"Russian"}]}}`)}
+		o.Downloader = downloader
+	}).run()
+
+	s.requireScripted()
+	s.requireArgs("--write-subs", "--write-auto-subs")
+	s.requireDrawn("Download complete", "German: the site did not send it")
+	files, err := os.ReadDir(s.outputDir)
+	if got := directoryNames(files); err != nil || got != "Talk [7] [automatic].ru.srt, Talk [7].en.srt" {
+		t.Fatalf("files = %q (%v)", got, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(s.outputDir, "Talk [7].en.srt")); !strings.Contains(string(got), "00:00:01,000 --> 00:00:02,000\nHello") {
+		t.Fatalf("subtitles = %q", got)
+	}
+	if entries := historyOf(t, s); len(entries) != 2 {
+		t.Fatalf("history = %+v, want both files", entries)
+	}
+}

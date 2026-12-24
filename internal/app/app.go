@@ -47,10 +47,11 @@ type Trimmer interface {
 	Trim(ctx context.Context, path string, section domain.TimeRange) error
 }
 
-// TranscriptConverter turns yt-dlp's temporary subtitle file into the final
-// plain-text output.
+// TranscriptConverter turns yt-dlp's temporary subtitle file into the final output,
+// which is plain text or, with ConvertSRT, text with its times.
 type TranscriptConverter interface {
 	Convert(ctx context.Context, source, destination string, automatic bool, section *domain.TimeRange) error
+	ConvertSRT(ctx context.Context, source, destination string, automatic bool, section *domain.TimeRange) error
 }
 
 // Options carries the flow's dependencies. Anything left zero-valued is filled
@@ -114,19 +115,26 @@ type App struct {
 	sectionFixed bool
 	rangeDraft   domain.TimeRange
 
-	mode        domain.MediaMode
-	maxHeight   int
-	container   domain.VideoContainer
-	audioFormat domain.AudioFormat
-	manual      manualSelection
-	subtitle    ytdlp.SubtitleTrack
-	cover       domain.CoverUse
+	mode           domain.MediaMode
+	maxHeight      int
+	container      domain.VideoContainer
+	audioFormat    domain.AudioFormat
+	manual         manualSelection
+	subtitles      []ytdlp.SubtitleTrack
+	subtitleFormat domain.SubtitleFormat
+	// items are the places in the list to download, or nothing for all of them.
+	items []int
+	cover domain.CoverUse
 	// repeated means the choices came from the last download as a whole.
 	repeated bool
 
 	logs          []string
 	failure       Failure
 	completedPath string
+	// others are the files that were saved with it, such as further languages.
+	others []string
+	// refused is what was typed into a field and could not be used.
+	refused string
 	// covers are the pictures the last run saved as files.
 	covers []string
 	// notes are what went wrong without spoiling the result, and replace says that
@@ -384,6 +392,7 @@ func (a *App) restoreChoices() {
 	a.audioFormat = a.preferences.AudioFormat
 	a.maxHeight = a.preferences.MaxHeight
 	a.cover = a.preferences.Cover
+	a.subtitleFormat = a.preferences.Subtitles
 }
 
 // findTools looks for yt-dlp and ffmpeg and refuses to go on without them.
@@ -503,6 +512,7 @@ func (a *App) request() ytdlp.DownloadRequest {
 		Section:       a.options.Section,
 		Playlist:      a.info.Playlist,
 		ListItem:      a.info.ListItem,
+		Items:         a.items,
 	}
 	if a.capture != nil {
 		request.CookieBrowser = ""
@@ -530,8 +540,7 @@ func (a *App) request() ytdlp.DownloadRequest {
 			request.Streams = a.manualStreams()
 		}
 	case domain.MediaModeSubtitles:
-		request.SubtitleLanguage = a.subtitle.Language
-		request.SubtitleAutomatic = a.subtitle.Automatic
+		request.Subtitles, request.SubtitleFormat = a.subtitles, a.subtitleFormat
 	}
 
 	return request
@@ -554,6 +563,8 @@ func (a *App) currentPreferences() config.Config {
 			preferences.AudioFormat = a.audioFormat
 		}
 		preferences.Cover = a.cover
+	case domain.MediaModeSubtitles:
+		preferences.Subtitles = a.subtitleFormat
 	}
 	return preferences
 }
@@ -579,11 +590,12 @@ func (a *App) resetForNextDownload() {
 	a.mode = ""
 	a.repeated = false
 	a.restoreChoices()
-	a.subtitle = ytdlp.SubtitleTrack{}
+	a.subtitles, a.items = nil, nil
 	a.logs = nil
 	a.failure = Failure{}
 	a.completedPath = ""
-	a.covers, a.notes = nil, nil
+	a.others, a.covers, a.notes = nil, nil, nil
+	a.refused = ""
 	a.replace = false
 	a.playlist = playlistRun{}
 	a.queueRunning = false

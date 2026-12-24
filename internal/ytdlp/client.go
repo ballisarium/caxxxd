@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os/exec"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -81,6 +80,7 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 		"--no-playlist",
 		"--write-subs",
 		"--write-auto-subs",
+		"--extractor-args", noTranslations,
 	)
 
 	// A list is only listed: opening every item in it could take minutes.
@@ -203,7 +203,7 @@ func describeItem(raw RawInfo) (MediaInfo, error) {
 		raw.Formats = []RawFormat{raw.RawFormat}
 	}
 	formats := NormalizeFormats(raw.Formats)
-	subtitles := normalizeSubtitles(raw.Subtitles, raw.AutomaticCaptions)
+	subtitles := normalizeSubtitles(raw.Subtitles, raw.AutomaticCaptions, raw.Language)
 	if len(formats) == 0 && len(subtitles) == 0 {
 		return MediaInfo{}, ErrNoFormats
 	}
@@ -237,32 +237,4 @@ func (r RawInfo) cover() Cover {
 	}
 	best := r.Thumbnails[len(r.Thumbnails)-1]
 	return Cover{Found: true, Width: whole(best.Width), Height: whole(best.Height)}
-}
-
-func normalizeSubtitles(manual, automatic map[string][]RawSubtitle) []SubtitleTrack {
-	tracks := make([]SubtitleTrack, 0, len(manual)+len(automatic))
-	appendTracks := func(source map[string][]RawSubtitle, generated bool) {
-		languages := make([]string, 0, len(source))
-		for language := range source {
-			if language != "live_chat" && language != "" && len(source[language]) > 0 {
-				languages = append(languages, language)
-			}
-		}
-		sort.Strings(languages)
-		for _, language := range languages {
-			name := sanitize(source[language][0].Name)
-			if name == "" {
-				name = sanitize(language)
-			}
-			tracks = append(tracks, SubtitleTrack{
-				Language:  sanitize(language),
-				Name:      name,
-				Automatic: generated,
-			})
-		}
-	}
-
-	appendTracks(manual, false)
-	appendTracks(automatic, true)
-	return tracks
 }

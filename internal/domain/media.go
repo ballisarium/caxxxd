@@ -24,6 +24,23 @@ const (
 	CoverNone CoverUse = "none"
 )
 
+// SubtitleFormat is what subtitles are saved as. The zero value is plain text.
+type SubtitleFormat string
+
+const (
+	SubtitleFormatText SubtitleFormat = ""
+	// SubtitleFormatSRT keeps the times, for players and editors.
+	SubtitleFormatSRT SubtitleFormat = "srt"
+)
+
+// Extension is that of the file, with its dot.
+func (f SubtitleFormat) Extension() string {
+	if f == SubtitleFormatSRT {
+		return ".srt"
+	}
+	return ".txt"
+}
+
 // VideoContainer is the container caxxxd asks yt-dlp to merge streams into.
 type VideoContainer string
 

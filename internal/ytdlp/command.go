@@ -32,19 +32,21 @@ type DownloadRequest struct {
 	ID   string
 	Site string
 	// Streams are those the choice below comes down to, as far as the lookup says.
-	Streams           []Format
-	Mode              domain.MediaMode
-	MaxHeight         int
-	Container         domain.VideoContainer
-	AudioFormat       domain.AudioFormat
-	OutputDir         string
-	VideoFormatID     string
-	AudioFormatID     string
-	MuxedFormatID     string
-	SubtitleLanguage  string
-	SubtitleAutomatic bool
-	Cover             domain.CoverUse
-	Section           *domain.TimeRange
+	Streams       []Format
+	Mode          domain.MediaMode
+	MaxHeight     int
+	Container     domain.VideoContainer
+	AudioFormat   domain.AudioFormat
+	OutputDir     string
+	VideoFormatID string
+	AudioFormatID string
+	MuxedFormatID string
+	// Subtitles are the tracks to save. Two of them cannot have one code: yt-dlp
+	// would take the uploaded one for both.
+	Subtitles      []SubtitleTrack
+	SubtitleFormat domain.SubtitleFormat
+	Cover          domain.CoverUse
+	Section        *domain.TimeRange
 	// Playlist downloads every item the link stands for. What is chosen for them
 	// has to make sense for any item, which leaves out a time range, a stream
 	// picked by hand, and a subtitle track.
@@ -129,7 +131,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	switch {
 	case request.Playlist:
 		if len(request.Items) > 0 {
-			args = append(args, "--playlist-items", itemRanges(request.Items))
+			args = append(args, "--playlist-items", ItemRanges(request.Items))
 		}
 		if request.Archive != "" {
 			args = append(args, "--download-archive", request.Archive)
@@ -200,8 +202,8 @@ func (request DownloadRequest) soundCodec() string {
 	return ""
 }
 
-// itemRanges writes numbers the way yt-dlp reads them: "1-3,9".
-func itemRanges(items []int) string {
+// ItemRanges writes numbers the way yt-dlp reads them: "1-3,9".
+func ItemRanges(items []int) string {
 	items = slices.Compact(slices.Sorted(slices.Values(items)))
 	var ranges []string
 	for start := 0; start < len(items); {
@@ -285,15 +287,13 @@ func outputTemplate(request DownloadRequest) string {
 	case domain.MediaModeAudio:
 		name += " [" + audioChoice(request) + "]"
 	case domain.MediaModeSubtitles:
-		if request.SubtitleAutomatic {
-			name += " [automatic]"
+		if request.automaticOnly() {
+			name += automaticMark
 		}
 	case domain.MediaModeCover:
 		name += " [cover]"
 	}
-	if request.Section != nil {
-		name += fmt.Sprintf(" [%d-%d]", request.Section.Start, request.Section.End)
-	}
+	name += request.sectionMark()
 	if request.Playlist {
 		// The items are not numbered: a list that has changed since would give
 		// them other names, and download them again. What is in the brackets sets
@@ -334,21 +334,35 @@ func audioChoice(request DownloadRequest) string {
 }
 
 func buildSubtitleArgs(request DownloadRequest) ([]string, error) {
-	if request.SubtitleLanguage == "" {
-		return nil, errors.New("subtitle language is required")
+	if len(request.Subtitles) == 0 {
+		return nil, errors.New("a subtitle track is required")
 	}
-
-	args := []string{"--skip-download", "--ignore-no-formats-error"}
-	if request.SubtitleAutomatic {
-		args = append(args, "--no-write-subs", "--write-auto-subs")
-	} else {
-		args = append(args, "--write-subs", "--no-write-auto-subs")
+	var codes []string
+	uploaded, automatic := "--no-write-subs", "--no-write-auto-subs"
+	for _, track := range request.Subtitles {
+		if track.Language == "" {
+			return nil, errors.New("a subtitle track needs a language")
+		}
+		codes = append(codes, "^"+regexp.QuoteMeta(track.Language)+"$")
+		if track.Automatic {
+			automatic = "--write-auto-subs"
+		} else {
+			uploaded = "--write-subs"
+		}
 	}
-	return append(args,
-		"--sub-langs", "^"+regexp.QuoteMeta(request.SubtitleLanguage)+"$",
-		"--sub-format", "srt/vtt/best",
+	return append([]string{"--skip-download", "--ignore-no-formats-error", uploaded, automatic},
+		"--sub-langs", strings.Join(codes, ","),
+		"--sub-format", strings.Join(textFormats, "/")+"/best",
 		"--convert-subs", "srt",
+		"--extractor-args", noTranslations,
 	), nil
+}
+
+// automaticMark tells a file with automatic captions from one with uploaded ones.
+const automaticMark = " [automatic]"
+
+func (request DownloadRequest) automaticOnly() bool {
+	return len(request.Subtitles) > 0 && !slices.ContainsFunc(request.Subtitles, func(track SubtitleTrack) bool { return !track.Automatic })
 }
 
 // manualVideo reports whether the streams were picked by hand.

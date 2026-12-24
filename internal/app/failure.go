@@ -44,6 +44,7 @@ const (
 	FailureProcessing      FailureCategory = "Processing failed"
 	FailureClipping        FailureCategory = "Clipping failed"
 	FailureSubtitles       FailureCategory = "Subtitle conversion failed"
+	FailureSilent          FailureCategory = "There are no words"
 	FailureNoCover         FailureCategory = "No cover was saved"
 	FailureStream          FailureCategory = "The browser stream is gone"
 	FailurePartial         FailureCategory = "Some items were not saved"

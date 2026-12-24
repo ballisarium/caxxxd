@@ -46,13 +46,20 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		return a.endThere(ctx, path)
 	}
 
-	a.completedPath, a.covers, a.notes = "", nil, nil
+	a.completedPath, a.others, a.covers, a.notes = "", nil, nil, nil
 	if !request.Playlist {
 		a.playlist = playlistRun{}
 	}
 	space, err := a.openWorkspace(&request, replace)
 	if err != nil {
 		return a.endFailed(ctx, errors.Join(&outputDirError{err: err}, space.close(false)))
+	}
+	if request.Mode == domain.MediaModeAudio && request.Playlist && a.playlist.complete(a.entries()) {
+		// There is nothing to ask the site for.
+		if err := space.close(false); err != nil {
+			a.carry("A temporary file was left behind", err.Error())
+		}
+		return a.endDone(ctx)
 	}
 	args, err := ytdlp.BuildCommand(request)
 	if err != nil {
@@ -71,7 +78,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	a.console.Heading(a.info.Title, note)
 	result, err := a.stream(ctx, args)
 	if result == outcomeDone {
-		result, err = a.finish(ctx, space)
+		result, err = a.finish(ctx, request, replace, space)
 	}
 	if closeErr := space.close(result == outcomeDone); closeErr != nil {
 		a.carry("A temporary file was left behind", closeErr.Error())
@@ -195,17 +202,17 @@ func (w *workspace) close(delivered bool) error {
 }
 
 // finish makes the result out of what yt-dlp has saved.
-func (a *App) finish(ctx context.Context, space *workspace) (outcome, error) {
+func (a *App) finish(ctx context.Context, request ytdlp.DownloadRequest, replace bool, space *workspace) (outcome, error) {
 	var err error
 	switch {
 	case a.mode == domain.MediaModeSubtitles:
 		runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
-		if err = a.finishTranscript(runCtx, space.private); err != nil {
+		if err = a.finishTranscripts(runCtx, request, replace); err != nil {
 			if runCtx.Err() != nil {
 				return outcomeCancelled, runCtx.Err()
 			}
-			return outcomeFailed, explain(classifyTranscriptError(err))
+			return outcomeFailed, err
 		}
 	case a.mode == domain.MediaModeCover:
 		if err = a.finishCovers(space.private); err != nil {
@@ -225,41 +232,6 @@ func (a *App) finish(ctx context.Context, space *workspace) (outcome, error) {
 		return outcomeDone, nil
 	}
 	return outcomeFailed, errNotDelivered
-}
-
-func (a *App) finishTranscript(ctx context.Context, directory string) error {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return fmt.Errorf("read downloaded subtitles: %w", err)
-	}
-
-	var source string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".srt") {
-			continue
-		}
-		if source != "" {
-			return errors.New("yt-dlp produced more than one subtitle file for the selected track")
-		}
-		source = filepath.Join(directory, entry.Name())
-	}
-	if source == "" {
-		return errors.New("yt-dlp did not produce an SRT subtitle file")
-	}
-
-	name := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source)) + ".txt"
-	destination := filepath.Join(a.outputDir, name)
-	if err := a.options.TranscriptConverter.Convert(
-		ctx,
-		source,
-		destination,
-		a.subtitle.Automatic,
-		a.options.Section,
-	); err != nil {
-		return err
-	}
-	a.completedPath = destination
-	return nil
 }
 
 // trimSection repairs the timestamps left by independent remote DASH streams.
@@ -469,7 +441,8 @@ func (a *App) judge(ctx, runCtx context.Context, err error, work steps) (outcome
 		return outcomeFailed, ctx.Err()
 	case runCtx.Err() != nil, errors.Is(err, context.Canceled):
 		return outcomeCancelled, err
-	case err == nil:
+	case err == nil, a.mode == domain.MediaModeSubtitles && len(a.subtitles) > 1:
+		// One language can fail without the others. What came is looked at next.
 		return outcomeDone, nil
 	case a.info.Playlist:
 		// Every item is judged by its own file. The run as a whole counts as failed

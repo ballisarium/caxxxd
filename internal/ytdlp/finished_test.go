@@ -43,7 +43,7 @@ func TestAFinishedFileIsKnownByItsName(t *testing.T) {
 			"A [ID_1-x] [1080p MP4].mp4", nil},
 		{"chosen streams", ytdlp.DownloadRequest{Mode: domain.MediaModeVideo, VideoFormatID: "137", AudioFormatID: "140"},
 			"A [ID_1-x] [format 137+140].mp4", nil},
-		{"a transcript", ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "en", SubtitleAutomatic: true},
+		{"a transcript", ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, Subtitles: []ytdlp.SubtitleTrack{{Language: "en", Automatic: true}}},
 			"A [ID_1-x] [automatic].en.txt", []string{"A [ID_1-x].en.txt"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

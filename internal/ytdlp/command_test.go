@@ -55,10 +55,10 @@ func TestBuildMP3Audio(t *testing.T) {
 
 func TestBuildManualSubtitleDownloadSkipsTheMedia(t *testing.T) {
 	args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
-		URL:              "https://example.test/video",
-		Mode:             domain.MediaModeSubtitles,
-		OutputDir:        "/tmp/out",
-		SubtitleLanguage: "ru",
+		URL:       "https://example.test/video",
+		Mode:      domain.MediaModeSubtitles,
+		OutputDir: "/tmp/out",
+		Subtitles: []ytdlp.SubtitleTrack{{Language: "ru"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -68,19 +68,18 @@ func TestBuildManualSubtitleDownloadSkipsTheMedia(t *testing.T) {
 	assertContainsSequence(t, args, "--ignore-no-formats-error")
 	assertContainsSequence(t, args, "--write-subs", "--no-write-auto-subs")
 	assertContainsSequence(t, args, "--sub-langs", "^ru$")
-	assertContainsSequence(t, args, "--sub-format", "srt/vtt/best", "--convert-subs", "srt")
+	assertContainsSequence(t, args, "--sub-format", "srt/vtt/ass/ssa/ttml/dfxp/tt/lrc/scc/sbv/sami/unknown_video/best", "--convert-subs", "srt")
 	assertLacks(t, args, "-f")
 }
 
 func TestBuildAutomaticSubtitleDownloadUsesOnlyAutomaticCaptions(t *testing.T) {
 	section := domain.TimeRange{Start: 30, End: 80}
 	args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
-		URL:               "https://example.test/video",
-		Mode:              domain.MediaModeSubtitles,
-		OutputDir:         "/tmp/out",
-		SubtitleLanguage:  "en-US",
-		SubtitleAutomatic: true,
-		Section:           &section,
+		URL:       "https://example.test/video",
+		Mode:      domain.MediaModeSubtitles,
+		OutputDir: "/tmp/out",
+		Subtitles: []ytdlp.SubtitleTrack{{Language: "en-US", Automatic: true}},
+		Section:   &section,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,9 +180,9 @@ func TestDownloadsOfOneVideoDoNotShareAFileName(t *testing.T) {
 		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio}, " [audio%(caxxxd_preview& preview|)s]"},
 		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}, " [MP3%(caxxxd_preview& preview|)s]"},
 		{ytdlp.DownloadRequest{Mode: domain.MediaModeAudio, AudioFormatID: "251"}, " [format %(format_id)s audio]"},
-		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru"}, ""},
-		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru", SubtitleAutomatic: true}, " [automatic]"},
-		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, SubtitleLanguage: "ru", Section: section}, " [2-4]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, Subtitles: []ytdlp.SubtitleTrack{{Language: "ru"}}}, ""},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, Subtitles: []ytdlp.SubtitleTrack{{Language: "ru", Automatic: true}}}, " [automatic]"},
+		{ytdlp.DownloadRequest{Mode: domain.MediaModeSubtitles, Subtitles: []ytdlp.SubtitleTrack{{Language: "ru"}}, Section: section}, " [2-4]"},
 	}
 
 	taken := map[string]bool{}

@@ -30,6 +30,9 @@ const (
 	stageVideoContainer
 	stageAudioFormat
 	stageSubtitleTrack
+	stageSubtitleTracks
+	stageItems
+	stageItemNumbers
 	stageManualVideo
 	stageManualAudio
 	stageReview
@@ -59,7 +62,7 @@ func stepOf(current stage) int {
 		return 1
 	case stageMode:
 		return 2
-	case stageReview, stageCover, stageRange, stageRangeStart, stageRangeEnd:
+	case stageReview, stageCover, stageRange, stageRangeStart, stageRangeEnd, stageSubtitleTracks, stageItems, stageItemNumbers:
 		return 4
 	case stageDownload:
 		return 5
@@ -118,7 +121,7 @@ func (a *App) screen(current stage) {
 func showsMedia(current stage) bool {
 	switch current {
 	case stageRange, stageRangeStart, stageRangeEnd, stageMode, stageVideoQuality, stageVideoContainer, stageCover,
-		stageAudioFormat, stageSubtitleTrack, stageManualVideo, stageManualAudio:
+		stageAudioFormat, stageSubtitleTrack, stageSubtitleTracks, stageManualVideo, stageManualAudio, stageItems, stageItemNumbers:
 		return true
 	default:
 		return false
@@ -164,6 +167,12 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.askAudioFormat()
 	case stageSubtitleTrack:
 		return a.askSubtitleTrack()
+	case stageSubtitleTracks:
+		return a.askSubtitleTracks()
+	case stageItems:
+		return a.askItems()
+	case stageItemNumbers:
+		return a.askItemNumbers()
 	case stageManualVideo:
 		return a.askManualVideo()
 	case stageManualAudio:
@@ -304,6 +313,7 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 
 	spinner.Done("Found " + info.Title)
 	a.info = info
+	a.items = nil
 	a.clearManualSelection()
 	if previewOnly(info.Formats) {
 		a.carry("Only a preview is available", previewReason)
@@ -377,7 +387,7 @@ func (a *App) askMode() (stage, error) {
 		add(domain.MediaModeAudio, "Audio", "sound only, ready for a music library")
 	}
 	if len(a.info.Subtitles) > 0 {
-		add(domain.MediaModeSubtitles, "Subtitles", "the words as text · "+counted(countLanguages(a.info.Subtitles), "language"))
+		add(domain.MediaModeSubtitles, "Subtitles", "the words, plain or with times · "+counted(countLanguages(a.info.Subtitles), "language"))
 	}
 	if a.info.Cover.Found {
 		add(domain.MediaModeCover, "Cover", "the picture that comes with it · "+coverSize(a.info.Cover))
@@ -488,46 +498,11 @@ func (a *App) videoStart() stage {
 	return stageVideoContainer
 }
 
-func countLanguages(tracks []ytdlp.SubtitleTrack) int {
-	languages := map[string]bool{}
-	for _, track := range tracks {
-		languages[track.Language] = true
-	}
-	return len(languages)
-}
-
 func coverSize(cover ytdlp.Cover) string {
 	if cover.Width <= 0 || cover.Height <= 0 {
 		return "an image file"
 	}
 	return fmt.Sprintf("%d×%d", cover.Width, cover.Height)
-}
-
-// askSubtitleTrack picks exactly one language and source. Uploaded subtitles
-// come first in metadata order, with automatic captions labelled explicitly.
-func (a *App) askSubtitleTrack() (stage, error) {
-	choices := make([]Choice, 0, len(a.info.Subtitles)+1)
-	for _, track := range a.info.Subtitles {
-		source := "uploaded"
-		if track.Automatic {
-			source = "automatic"
-		}
-		choices = append(choices, Choice{
-			Label:  track.Name + " · " + source,
-			Detail: track.Language,
-		})
-	}
-	choices = append(choices, backChoice)
-
-	picked, err := a.prompt.Choose("Subtitle language", choices, 0)
-	if err != nil {
-		return stageSubtitleTrack, err
-	}
-	if picked == len(choices)-1 {
-		return stageMode, nil
-	}
-	a.subtitle = a.info.Subtitles[picked]
-	return stageReview, nil
 }
 
 // rangeOffered reports whether a part of the item can be chosen here. A range
@@ -584,7 +559,7 @@ func (a *App) askRangeStart() (stage, error) {
 	if a.rangeDraft.Start > 0 {
 		initial = ui.FormatDuration(float64(a.rangeDraft.Start))
 	}
-	typed, err := a.prompt.Text(
+	typed, err := a.ask(
 		"Start at",
 		"90 or 1:30 · both ends at once: 1:30-2:00 · blank is the beginning",
 		initial,
@@ -602,7 +577,7 @@ func (a *App) askRangeStart() (stage, error) {
 			parseErr = section.ValidateDuration(a.info.Duration)
 		}
 		if parseErr != nil {
-			return a.rangeError(parseErr, stageRangeStart), nil
+			return a.rangeError(typed, parseErr, stageRangeStart), nil
 		}
 		a.options.Section = &section
 		return stageReview, nil
@@ -612,11 +587,11 @@ func (a *App) askRangeStart() (stage, error) {
 	if strings.TrimSpace(typed) != "" {
 		var parseErr error
 		if start, parseErr = domain.ParseTimecode(typed); parseErr != nil {
-			return a.rangeError(parseErr, stageRangeStart), nil
+			return a.rangeError(typed, parseErr, stageRangeStart), nil
 		}
 	}
 	if float64(start) >= a.info.Duration {
-		return a.rangeError(fmt.Errorf("it has to start before %s, where the item ends", ui.FormatDuration(a.info.Duration)), stageRangeStart), nil
+		return a.rangeError(typed, fmt.Errorf("it has to start before %s, where the item ends", ui.FormatDuration(a.info.Duration)), stageRangeStart), nil
 	}
 	a.rangeDraft.Start = start
 	return stageRangeEnd, nil
@@ -627,7 +602,7 @@ func (a *App) askRangeEnd() (stage, error) {
 	if a.rangeDraft.End > a.rangeDraft.Start {
 		initial = ui.FormatDuration(float64(a.rangeDraft.End))
 	}
-	typed, err := a.prompt.Text("End at",
+	typed, err := a.ask("End at",
 		"Starts at "+ui.FormatDuration(float64(a.rangeDraft.Start))+
 			" · a position, not a length · blank is the end, "+ui.FormatDuration(a.info.Duration),
 		initial)
@@ -652,15 +627,28 @@ func (a *App) askRangeEnd() (stage, error) {
 			parseErr = draft.ValidateDuration(a.info.Duration)
 		}
 		if parseErr != nil {
-			return a.rangeError(parseErr, stageRangeEnd), nil
+			return a.rangeError(typed, parseErr, stageRangeEnd), nil
 		}
 	}
 	a.options.Section = &draft
 	return stageReview, nil
 }
 
-func (a *App) rangeError(err error, retry stage) stage {
-	a.carry("Check the time", err.Error())
+// ask is a text prompt that gives back what was typed and refused, to be corrected.
+func (a *App) ask(question, hint, initial string) (string, error) {
+	if a.refused != "" {
+		initial, a.refused = a.refused, ""
+	}
+	return a.prompt.Text(question, hint, initial)
+}
+
+func (a *App) reject(typed, title string, body ...string) {
+	a.refused = typed
+	a.carry(title, body...)
+}
+
+func (a *App) rangeError(typed string, err error, retry stage) stage {
+	a.reject(typed, "Check the time", err.Error())
 	return retry
 }
 
@@ -1088,6 +1076,20 @@ func (a *App) askReview() (stage, error) {
 	if a.mode == domain.MediaModeAudio && (a.info.Playlist || a.info.Cover.Found) {
 		rows = append(rows, row{Choice{Label: "Cover", Detail: coverLabel(a.cover, a.audioFormat)}, goTo(stageCover)})
 	}
+	if a.mode == domain.MediaModeSubtitles {
+		other := domain.SubtitleFormatSRT
+		if a.subtitleFormat == other {
+			other = domain.SubtitleFormatText
+		}
+		if countLanguages(a.info.Subtitles) > 1 {
+			rows = append(rows, row{Choice{Label: "Several languages", Detail: "add them to this download"}, goTo(stageSubtitleTracks)})
+		}
+		rows = append(rows, row{Choice{Label: "Save as " + subtitleFormatLabel(other), Detail: "instead of " + subtitleFormatLabel(a.subtitleFormat)},
+			func() (stage, error) { a.subtitleFormat = other; return stageReview, nil }})
+	}
+	if a.itemsOffered() {
+		rows = append(rows, row{Choice{Label: "Choose items", Detail: a.chosenLabel() + " now"}, goTo(stageItems)})
+	}
 	rows = append(rows,
 		row{Choice{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home)},
 			func() (stage, error) { return stageReview, a.askDestination() }},
@@ -1155,7 +1157,11 @@ func (a *App) reviewFields() []ui.Field {
 		}
 	}
 	if a.info.Playlist {
-		add("Playlist", itemsLabel(a.info)+" · saved in a folder of its own")
+		label := itemsLabel(a.info)
+		if len(a.items) > 0 {
+			label = a.chosenLabel() + " items"
+		}
+		add("Playlist", label+" · saved in a folder of its own")
 	}
 
 	whole := a.options.Section == nil
@@ -1196,8 +1202,12 @@ func (a *App) reviewFields() []ui.Field {
 			add("Cover", cover)
 		}
 	case domain.MediaModeSubtitles:
-		add("Save", "Subtitles · plain text")
-		add("Language", subtitleLabel(a.subtitle)+" · "+a.subtitle.Language)
+		add("Save", "Subtitles · "+subtitleFormatLabel(a.subtitleFormat))
+		language := subtitleLabel(a.subtitles)
+		if len(a.subtitles) == 1 {
+			language += " · " + a.subtitles[0].Language
+		}
+		add("Language", language)
 	case domain.MediaModeCover:
 		add("Save", "Cover · "+coverSize(a.info.Cover))
 	}
@@ -1259,7 +1269,7 @@ func audioFormatLabel(format domain.AudioFormat) string {
 // askDestination edits the download folder. The directory itself is only
 // created when the download starts.
 func (a *App) askDestination() error {
-	typed, err := a.prompt.Text(
+	typed, err := a.ask(
 		"Download folder",
 		"A full path, for example ~/Movies.",
 		collapseHome(a.outputDir, a.options.Home),
@@ -1273,7 +1283,7 @@ func (a *App) askDestination() error {
 
 	expanded := config.ExpandHome(strings.TrimSpace(typed), a.options.Home)
 	if expanded == "" || !filepath.IsAbs(expanded) {
-		a.carry("That is not a folder caxxxd can use",
+		a.reject(typed, "That is not a folder caxxxd can use",
 			"Enter a full path, for example ~/Movies. The folder is created when the download starts.")
 		return nil
 	}

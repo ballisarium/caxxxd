@@ -187,6 +187,21 @@ func TestSongsThatAreThereAlreadyAreLeftAlone(t *testing.T) {
 	if !slices.Equal(left, []string{"1", "2"}) {
 		t.Fatalf("left out %v, want the two that are there", left)
 	}
+
+	whole := newSession(t, script(text(link), pick("Audio"), pick("Original audio"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner = playlistRunner{}
+		o.Downloader = downloader
+	})
+	whole.outputDir = s.outputDir
+	if err := whole.store.Save(config.Config{OutputDir: s.outputDir, AudioFormat: domain.AudioFormatSource}); err != nil {
+		t.Fatal(err)
+	}
+	whole.run()
+	whole.requireScripted()
+	whole.requireDrawn("You already have all of it", "3 files")
+	if downloader.runs != 1 {
+		t.Fatal("yt-dlp was started for a list that is there as a whole")
+	}
 }
 
 func TestOneItemOfAListIsDownloadedAlone(t *testing.T) {
@@ -286,4 +301,27 @@ func TestAPreviewIsAnnouncedBeforeTheDownload(t *testing.T) {
 	}).run()
 	s.requireScripted()
 	s.requireDrawn("Only a preview is available")
+}
+
+func TestSomeItemsOfAListCanBeChosen(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "Example EP")
+	downloader := newFakeDownloader(itemEvent(2, "Two", false), completedEvent(filepath.Join(folder, "Two.mp3")), doneEvent(nil))
+	s := newSession(t, script(
+		text(link), pick("Audio"), pick("Original audio"),
+		pick("Choose items"), pick("By number"), text("7"), text("2-3"),
+		pick("Choose items"), pick("Pick from a list"), pick("✓ 3 · Three"), pick("Done"),
+		pick("Download"), pick("Quit"),
+	), func(o *app.Options) {
+		o.Client.Runner = playlistRunner{}
+		o.Downloader = downloader
+	}).run()
+
+	s.requireScripted()
+	s.requireDrawn("the numbers go from 1 to 3", "Download complete")
+	if prefill := s.prompter.prefills[len(s.prompter.prefills)-1]; prefill != "7" {
+		t.Fatalf("the refused numbers became %q, want them back to be corrected", prefill)
+	}
+	if got := s.argumentAfter("--playlist-items"); got != "2" {
+		t.Fatalf("--playlist-items = %q, want the one that was left", got)
+	}
 }

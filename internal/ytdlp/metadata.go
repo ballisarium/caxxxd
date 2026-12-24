@@ -160,6 +160,7 @@ type RawThumbnail struct {
 type RawSubtitle struct {
 	Extension string `json:"ext"`
 	Name      string `json:"name"`
+	Protocol  string `json:"protocol"`
 }
 
 // RawFormat mirrors one entry of the JSON `formats` array. Whole numbers are read
@@ -252,7 +253,12 @@ type ListItem struct {
 
 // SubtitleTrack is one language/source choice offered to the user.
 type SubtitleTrack struct {
+	// Language is the code yt-dlp knows the track by.
 	Language  string
 	Name      string
 	Automatic bool
+	// Original captions are made from what is said, and Translated ones by a
+	// machine from another track. Both are set only when that is known.
+	Original   bool
+	Translated bool
 }

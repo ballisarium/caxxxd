@@ -218,7 +218,7 @@ func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 		"a time range":    func(r *ytdlp.DownloadRequest) { r.Section = &section },
 		"a chosen stream": func(r *ytdlp.DownloadRequest) { r.AudioFormatID = "251" },
 		"subtitles": func(r *ytdlp.DownloadRequest) {
-			r.Mode, r.SubtitleLanguage = domain.MediaModeSubtitles, "en"
+			r.Mode, r.Subtitles = domain.MediaModeSubtitles, []ytdlp.SubtitleTrack{{Language: "en"}}
 		},
 	} {
 		refused := request

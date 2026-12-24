@@ -2,6 +2,7 @@ package ytdlp
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -97,18 +98,18 @@ func (request DownloadRequest) nameEnd(id string) (end string, extensions []stri
 	if !plainID.MatchString(id) {
 		return "", nil, false
 	}
-	section := ""
-	if request.Section != nil {
-		section = " [" + strconv.FormatInt(request.Section.Start, 10) + "-" + strconv.FormatInt(request.Section.End, 10) + "]"
-	}
+	section := request.sectionMark()
 
 	choice := ""
 	switch request.Mode {
 	case domain.MediaModeSubtitles:
-		if request.SubtitleAutomatic {
-			choice = " [automatic]"
+		if len(request.Subtitles) != 1 {
+			return "", nil, false
 		}
-		return " [" + id + "]" + choice + section + "." + request.SubtitleLanguage, []string{".txt"}, true
+		if request.automaticOnly() {
+			choice = automaticMark
+		}
+		return " [" + id + "]" + choice + section + "." + request.Subtitles[0].Language, []string{request.SubtitleFormat.Extension()}, true
 	case domain.MediaModeAudio:
 		choice = strings.ToUpper(string(request.AudioFormat))
 		extensions = []string{"." + string(request.AudioFormat)}
@@ -148,6 +149,29 @@ func (request DownloadRequest) nameEnd(id string) (end string, extensions []stri
 		return "", nil, false
 	}
 	return " [" + id + "] [" + choice + "]" + section, extensions, true
+}
+
+func (request DownloadRequest) sectionMark() string {
+	if request.Section == nil {
+		return ""
+	}
+	return fmt.Sprintf(" [%d-%d]", request.Section.Start, request.Section.End)
+}
+
+// SubtitleFile finds the subtitles of a track among the files yt-dlp has saved, and
+// the name their text is to have.
+func (request DownloadRequest) SubtitleFile(track SubtitleTrack, files []string) (source, name string, ok bool) {
+	end := "." + track.Language + ".srt"
+	index := slices.IndexFunc(files, func(file string) bool { return strings.HasSuffix(file, end) })
+	if index < 0 {
+		return "", "", false
+	}
+	name = strings.TrimSuffix(files[index], end)
+	if track.Automatic && !request.automaticOnly() {
+		section := request.sectionMark()
+		name = strings.TrimSuffix(name, section) + automaticMark + section
+	}
+	return files[index], name + "." + track.Language + request.SubtitleFormat.Extension(), true
 }
 
 // streamName is streamLabel with the IDs filled in.

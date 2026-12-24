@@ -31,7 +31,7 @@ func TestEnqueueSnapshotsTheReviewedItemAndRetainsItsCapture(t *testing.T) {
 	a.container = domain.VideoContainerMP4
 	a.audioFormat = domain.AudioFormatM4A
 	a.manual = expectedManual
-	a.subtitle = ytdlp.SubtitleTrack{Language: "en", Name: "English", Automatic: true}
+	a.subtitles = []ytdlp.SubtitleTrack{{Language: "en", Name: "English", Automatic: true}}
 	a.outputDir = "/downloads/first"
 	a.options.Section = section
 	a.capture = managed
@@ -57,7 +57,7 @@ func TestEnqueueSnapshotsTheReviewedItemAndRetainsItsCapture(t *testing.T) {
 		queued.audioFormat != domain.AudioFormatM4A || queued.manual != expectedManual {
 		t.Fatal("queue did not preserve the reviewed format")
 	}
-	if queued.subtitle.Language != "en" || queued.outputDir != "/downloads/first" ||
+	if queued.subtitles[0].Language != "en" || queued.outputDir != "/downloads/first" ||
 		queued.section == nil || *queued.section != *section || queued.captureID != 27 {
 		t.Fatal("queue did not preserve the reviewed item settings")
 	}
@@ -70,7 +70,7 @@ func TestEnqueueSnapshotsTheReviewedItemAndRetainsItsCapture(t *testing.T) {
 	if queued.section.End != 48 || originalInfo.Formats[0].Height != 1080 {
 		t.Fatal("queued metadata and time range must be independent snapshots")
 	}
-	if a.info.Title != "" || a.url != "" || a.mode != "" || a.manual.chosen() || a.subtitle != (ytdlp.SubtitleTrack{}) {
+	if a.info.Title != "" || a.url != "" || a.mode != "" || a.manual.chosen() || a.subtitles != nil {
 		t.Fatal("enqueueCurrent() did not clear the current item's decision state")
 	}
 	if a.capture == nil || capture.closeCount != 0 {

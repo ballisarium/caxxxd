@@ -146,6 +146,9 @@ func (a *App) noteFields() []ui.Field {
 // reportSuccess is the end of a single item.
 func (a *App) reportSuccess(ctx context.Context) (stage, error) {
 	fields := a.fileFields()
+	for _, path := range a.others {
+		fields = append(fields, ui.Field{Label: "Also", Value: shown(filepath.Base(path)), Whole: true})
+	}
 	for _, cover := range a.covers {
 		if cover != a.completedPath {
 			fields = append(fields, ui.Field{Label: "Cover", Value: shown(filepath.Base(cover))})
@@ -294,11 +297,7 @@ func (a *App) showMissing(missing []lost) error {
 	choices := make([]Choice, 0, len(missing)+1)
 	choices = append(choices, backChoice)
 	for _, item := range missing {
-		title := item.entry.Title
-		if title == "" {
-			title = item.entry.ID
-		}
-		choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", item.entry.Position, title), Detail: item.reason})
+		choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", item.entry.Position, entryTitle(item.entry)), Detail: item.reason})
 	}
 	_, err := a.prompt.Choose("What is missing", choices, 0)
 	if errors.Is(err, ErrBack) {

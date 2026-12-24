@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +41,10 @@ func (a *App) recordHistory() {
 	// everything else.
 	var err error
 	if a.completedPath != "" {
-		err = a.historyStore().Add(entry)
+		for _, path := range slices.Backward(append([]string{a.completedPath}, a.others...)) {
+			entry.Path = path
+			err = errors.Join(err, a.historyStore().Add(entry))
+		}
 	}
 	folders, files := folders(a.playlist.files)
 	for _, folder := range folders {
