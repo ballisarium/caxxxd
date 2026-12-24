@@ -94,8 +94,11 @@ type App struct {
 	prompt  Prompter
 
 	dependencies deps.Status
-	preferences  config.Config
-	outputDir    string
+	// toolCheck brings what running the tools once has shown. The opening menu
+	// does not wait for it, and the first lookup does.
+	toolCheck   <-chan deps.Status
+	preferences config.Config
+	outputDir   string
 
 	url  string
 	info ytdlp.MediaInfo
@@ -270,8 +273,8 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 		}
 	}
 
-	if err := a.checkDependencies(ctx); err != nil {
-		if errors.Is(err, errQuit) || errors.Is(err, ErrBack) || errors.Is(err, ErrInterrupted) {
+	if err := a.findTools(ctx); err != nil {
+		if errors.Is(err, errQuit) {
 			return a.leave()
 		}
 		return err
@@ -338,64 +341,80 @@ func (a *App) loadPreferences() {
 	a.audioFormat = loaded.AudioFormat
 }
 
-// checkDependencies probes the external tools and refuses to go on without
-// them, offering to look again once they are installed.
-func (a *App) checkDependencies(ctx context.Context) error {
-	for {
-		status, err := a.probeDependencies(ctx)
-		if err != nil {
-			return err
-		}
-		if status.Ready() {
-			return nil
-		}
+// findTools looks for yt-dlp and ffmpeg and refuses to go on without them.
+// Running them takes most of a second, so that goes on behind the opening menu.
+func (a *App) findTools(ctx context.Context) error {
+	a.dependencies = a.options.Checker.Locate()
+	if !a.dependencies.Ready() {
+		return a.askForTools(ctx)
+	}
 
-		a.console.AlertFields("caxxxd cannot run without them", []ui.Field{
-			{Label: "yt-dlp", Value: dependencyState(status.YTDLP), Whole: true},
-			{Label: "ffmpeg", Value: dependencyState(status.FFmpeg), Whole: true},
-			{Label: "Install with", Value: "brew install " + strings.Join(status.Missing(), " "), Whole: true},
-		})
+	checked := make(chan deps.Status, 1)
+	go func() { checked <- a.options.Checker.Check(ctx) }()
+	a.toolCheck = checked
+	return nil
+}
+
+// confirmTools waits until the tools are known to run.
+func (a *App) confirmTools(ctx context.Context) error {
+	if a.toolCheck == nil {
+		return nil
+	}
+	if interrupted(ctx, func(runCtx context.Context) {
+		select {
+		case a.dependencies = <-a.toolCheck:
+			a.toolCheck = nil
+		case <-runCtx.Done():
+		}
+	}) {
+		return errQuit
+	}
+	if a.dependencies.Ready() || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return a.askForTools(ctx)
+}
+
+// askForTools says what is missing and looks again once it is installed.
+func (a *App) askForTools(ctx context.Context) error {
+	for !a.dependencies.Ready() {
+		a.console.Screen()
+		a.console.Logo(a.banner())
+
+		fields := []ui.Field{
+			{Label: "yt-dlp", Value: dependencyState(a.dependencies.YTDLP), Whole: true},
+			{Label: "ffmpeg", Value: dependencyState(a.dependencies.FFmpeg), Whole: true},
+			{Label: "ffprobe", Value: dependencyState(a.dependencies.FFprobe), Whole: true},
+		}
+		if missing := a.dependencies.Missing(); len(missing) > 0 {
+			fields = append(fields, ui.Field{Label: "Install with", Value: "brew install " + strings.Join(missing, " "), Whole: true})
+		}
+		if broken := a.dependencies.Broken(); len(broken) > 0 {
+			fields = append(fields, ui.Field{Label: "Repair with", Value: "brew reinstall " + strings.Join(broken, " "), Whole: true})
+		}
+		a.console.AlertFields("caxxxd cannot run without them", fields)
 
 		choice, err := a.prompt.Choose("What now?", []Choice{
 			{Label: "Check again", Detail: "look for the tools once more"},
 			{Label: "Quit", Detail: "leave caxxxd"},
 		}, 0)
 		if errors.Is(err, ErrBack) || errors.Is(err, ErrInterrupted) {
-			return err
+			return errQuit
 		}
 		if err != nil || choice == 1 {
 			return ErrDependenciesMissing
 		}
+
+		spinner := a.console.Spinner("Looking for yt-dlp and ffmpeg")
+		stopped := interrupted(ctx, func(runCtx context.Context) {
+			a.dependencies = a.options.Checker.Check(runCtx)
+		})
+		spinner.Stop()
+		if stopped {
+			return errQuit
+		}
 	}
-}
-
-// probeDependencies draws the opening screen and looks for the tools once.
-// It is its own function so the spinner is cleaned up per attempt rather than
-// piling up across every "check again".
-func (a *App) probeDependencies(ctx context.Context) (deps.Status, error) {
-	// The check is the opening screen, so it is where the logo lives.
-	a.console.Screen()
-	a.console.Logo(a.options.Version)
-
-	spinner := a.console.Spinner("Looking for yt-dlp and ffmpeg")
-	defer spinner.Stop()
-
-	var status deps.Status
-	if interrupted(ctx, func(runCtx context.Context) {
-		status = a.options.Checker.Check(runCtx)
-	}) {
-		return status, errQuit
-	}
-
-	a.dependencies = status
-
-	if status.Ready() {
-		spinner.Done("yt-dlp and ffmpeg are ready")
-		return status, nil
-	}
-
-	spinner.Fail("Missing required tools")
-	return status, nil
+	return nil
 }
 
 func dependencyState(dependency deps.Dependency) string {

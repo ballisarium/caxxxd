@@ -228,6 +228,9 @@ func (a *App) openLink(ctx context.Context, link string) (stage, error) {
 
 // fetchMetadata asks yt-dlp what the link actually is.
 func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
+	if err := a.confirmTools(ctx); err != nil {
+		return stageLink, err
+	}
 	// The link is on the line right above this one; repeating it here would
 	// only push the title that comes next further down.
 	spinner := a.console.Spinner("Asking yt-dlp what this is")

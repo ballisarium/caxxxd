@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ballisarium/caxxxd/internal/app"
 	"github.com/ballisarium/caxxxd/internal/deps"
@@ -30,13 +32,43 @@ func TestSessionEndsCleanlyWhenTheUserLeaves(t *testing.T) {
 	session.requireDrawn("Bye.")
 }
 
-func TestDependencyCheckPassesWhenToolsAreInstalled(t *testing.T) {
-	session := newSession(t, script()).run()
+func TestTheMenuDoesNotWaitForTheToolsToRun(t *testing.T) {
+	asked := make(chan struct{})
+	session := newSession(t, script(), func(options *app.Options) {
+		options.Checker.Version = func(ctx context.Context, _ string) (string, error) {
+			select {
+			case <-asked:
+				return "2026.01.01", nil
+			case <-time.After(5 * time.Second):
+				return "", errors.New("nothing was asked before the tools had run")
+			}
+		}
+	})
+	session.prompter.onAsk = sync.OnceFunc(func() { close(asked) })
+	session.run()
 
-	session.requireDrawn("yt-dlp and ffmpeg are ready")
+	if session.err != nil {
+		t.Fatalf("Run() = %v, want nil", session.err)
+	}
 	if session.prompter.questions[0] != "Paste a media URL" {
 		t.Fatalf("first question = %q, want the link prompt", session.prompter.questions[0])
 	}
+}
+
+func TestAToolThatDoesNotRunIsNamedBeforeTheLookup(t *testing.T) {
+	session := newSession(t, script(text("https://example.com/v"), pick("Quit")), func(options *app.Options) {
+		options.Checker.Version = func(_ context.Context, path string) (string, error) {
+			if strings.HasSuffix(path, "ffprobe") {
+				return "", errors.New("exec format error")
+			}
+			return "1", nil
+		}
+	}).run()
+
+	if !errors.Is(session.err, app.ErrDependenciesMissing) {
+		t.Fatalf("Run() = %v, want ErrDependenciesMissing", session.err)
+	}
+	session.requireDrawn("found at /opt/homebrew/bin/ffprobe, but it would not run", "brew reinstall ffmpeg")
 }
 
 func TestDependencyCheckExplainsMissingTools(t *testing.T) {
@@ -48,7 +80,6 @@ func TestDependencyCheckExplainsMissingTools(t *testing.T) {
 		t.Fatalf("Run() = %v, want ErrDependenciesMissing", session.err)
 	}
 	session.requireDrawn(
-		"Missing required tools",
 		"caxxxd cannot run without them",
 		"not found",
 		"brew install yt-dlp",
@@ -77,7 +108,7 @@ func TestDependencyCheckLooksAgainOnDemand(t *testing.T) {
 	if session.err != nil {
 		t.Fatalf("Run() = %v, want nil", session.err)
 	}
-	session.requireDrawn("Missing required tools", "yt-dlp and ffmpeg are ready")
+	session.requireDrawn("caxxxd cannot run without them")
 	session.requireScripted()
 }
 

@@ -217,6 +217,8 @@ type scriptPrompter struct {
 	// behaviour by accepting the whole-video range unless a range test opts in.
 	autoWholeVideo bool
 	autoSource     bool
+	// onAsk runs whenever a question is about to be answered.
+	onAsk func()
 
 	questions []string
 	menus     []menu
@@ -269,6 +271,9 @@ func (s *scriptPrompter) Text(question, _, initial string) (string, error) {
 
 func (s *scriptPrompter) Choose(question string, choices []app.Choice, _ int) (int, error) {
 	s.t.Helper()
+	if s.onAsk != nil {
+		s.onAsk()
+	}
 	if question == sourceQuestion && s.autoSource {
 		return 0, nil
 	}

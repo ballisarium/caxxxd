@@ -88,15 +88,14 @@ func TestARefusedFolderIsExplainedOnTheScreenThatFollows(t *testing.T) {
 func TestTheLogoOpensASessionAndEveryNewItem(t *testing.T) {
 	session := newSession(t, script(videoPath(pick("Download another"))...)).onATerminal().run()
 
-	// Once for the dependency check, then each opening menu.
 	logos := 0
 	for _, screen := range session.screens() {
 		if strings.Contains(screen, "caxxxd  ·  test") {
 			logos++
 		}
 	}
-	if logos != 3 {
-		t.Fatalf("the logo was drawn on %d screens, want the check and both opening menus", logos)
+	if logos != 2 {
+		t.Fatalf("the logo was drawn on %d screens, want both opening menus", logos)
 	}
 }
 

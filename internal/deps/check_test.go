@@ -101,6 +101,23 @@ func TestMissingReportsUnusableTools(t *testing.T) {
 	}
 }
 
+func TestFFprobeIsNeededAndComesWithFFmpeg(t *testing.T) {
+	checker := deps.Checker{
+		LookPath: func(name string) (string, error) {
+			if name == "ffprobe" {
+				return "", errors.New("missing")
+			}
+			return "/opt/homebrew/bin/" + name, nil
+		},
+		Version: func(context.Context, string) (string, error) { return "1", nil },
+	}
+
+	status := checker.Locate()
+	if missing := status.Missing(); status.Ready() || len(missing) != 1 || missing[0] != "ffmpeg" {
+		t.Fatalf("Ready() = %v, Missing() = %v, want ffmpeg to be asked for", status.Ready(), missing)
+	}
+}
+
 func TestNewCheckerHasRealHooks(t *testing.T) {
 	checker := deps.NewChecker()
 	if checker.LookPath == nil || checker.Version == nil {
