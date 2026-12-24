@@ -492,6 +492,23 @@ func playedUntil(path string, sound bool) (seconds float64, readable bool) {
 	return seconds, readable
 }
 
+// Broken are the parts of an item that keep ffmpeg from making the result: those it can
+// read nothing of, or all of them when that does not tell.
+func Broken(parts []string) []string {
+	unreadable := slices.DeleteFunc(slices.Clone(parts), func(path string) bool {
+		_, sound := playedUntil(path, true)
+		if sound {
+			return true
+		}
+		_, picture := playedUntil(path, false)
+		return picture
+	})
+	if len(unreadable) == 0 {
+		return parts
+	}
+	return unreadable
+}
+
 // sameTitle compares the start of a file name with a title. yt-dlp replaces characters
 // a name cannot have, and cuts a long one, so only letters and digits count. The owner may
 // have added something to it.

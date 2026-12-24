@@ -110,15 +110,21 @@ func (a *App) settleUnfinished(began time.Time) {
 	request := a.request()
 	for _, item := range a.begun {
 		parts := ytdlp.UnfinishedFiles(item.name)
-		if a.options.Section != nil || item.broken {
-			// ffmpeg cannot go on with a part of an item. And yt-dlp would take what is
-			// broken for whole every time, also when the site has a good one by then.
-			for _, part := range parts {
-				_ = os.Remove(part)
-			}
-			parts = nil
+		useless := parts
+		switch {
+		case a.options.Section != nil:
+			// ffmpeg cannot go on with a part of an item.
+		case item.broken:
+			// yt-dlp would take it for whole every time, also when the site has a good one
+			// by then.
+			useless = ytdlp.Broken(parts)
+		default:
+			useless = nil
 		}
-		a.kept = a.kept || len(parts) > 0
+		for _, part := range useless {
+			_ = os.Remove(part)
+		}
+		a.kept = a.kept || len(parts) > len(useless)
 		downloaded := fileDelivered(item.name)
 		for path, file := range siblings(item.name) {
 			extension := filepath.Ext(path)

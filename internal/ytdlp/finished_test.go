@@ -159,6 +159,28 @@ func TestAHalfMadeFileIsNotTakenForTheResult(t *testing.T) {
 	}
 }
 
+func TestOnlyWhatIsBrokenIsLoadedAgain(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	folder := t.TempDir()
+	picture, sound, broken := filepath.Join(folder, "a.f1.mp4"), filepath.Join(folder, "a.f2.m4a"), filepath.Join(folder, "a.f3.m4a")
+	if output, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64", "-f", "lavfi", "-i", "sine=d=1",
+		"-map", "0", picture, "-map", "1", sound).CombinedOutput(); err != nil {
+		t.Fatalf("make the parts: %v: %s", err, output)
+	}
+	if err := os.WriteFile(broken, []byte("<html>not a song</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if found := ytdlp.Broken([]string{picture, broken}); !slices.Equal(found, []string{broken}) {
+		t.Fatalf("broken: %q, want the page alone", found)
+	}
+	if found := ytdlp.Broken([]string{picture, sound}); len(found) != 2 {
+		t.Fatalf("broken: %q, want both when nothing tells which one it is", found)
+	}
+}
+
 func TestANameIsKnownInEveryFormADiskGivesIt(t *testing.T) {
 	for _, test := range []struct{ title, onDisk string }{
 		{"\u0419\u043e\u0433\u0430 \u0438 caf\u00e9", "\u0418\u0306\u043e\u0433\u0430 \u0438 cafe\u0301"},
