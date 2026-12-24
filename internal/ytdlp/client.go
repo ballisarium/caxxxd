@@ -83,12 +83,16 @@ func (c Client) Fetch(ctx context.Context, rawURL string) (MediaInfo, error) {
 	}
 	args = append(args,
 		"--dump-single-json",
-		"--no-warnings",
 		"--no-playlist",
 		"--write-subs",
 		"--write-auto-subs",
 		"--extractor-args", noTranslations,
 	)
+
+	if c.CookieBrowser == "" {
+		// Otherwise a warning is all that says macOS has kept the key of the cookies.
+		args = append(args, "--no-warnings")
+	}
 
 	address := []string{rawURL}
 	if c.ConfigFile != "" {

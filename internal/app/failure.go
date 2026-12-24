@@ -201,9 +201,15 @@ func classify(detail string) (Failure, bool) {
 	}
 	text = quotedPath.ReplaceAllString(text, "")
 	for _, reason := range reasons {
-		if containsAny(text, reason.signs...) {
-			return Failure{Category: reason.category, NextStep: reason.nextStep, Detail: detail}, true
+		if !containsAny(text, reason.signs...) {
+			continue
 		}
+		failure := Failure{Category: reason.category, NextStep: reason.nextStep, Detail: detail}
+		if failure.signInHelps() && keyRefused(detail) {
+			failure.Category = FailureCookies
+			failure.NextStep = "macOS did not give out the key of the cookies, so the site did not know you. Try again, and choose Allow when macOS asks."
+		}
+		return failure, true
 	}
 	return Failure{Detail: detail}, false
 }
@@ -375,6 +381,12 @@ func cookieProblem(detail string) bool {
 		}
 	}
 	return false
+}
+
+// keyRefused reports whether yt-dlp had to go on without the key of the cookies. It only
+// warns about that.
+func keyRefused(detail string) bool {
+	return containsAny(detail, "find-generic-password failed", "cookies: no key found")
 }
 
 func classifyClipError(err error, kept string) Failure {

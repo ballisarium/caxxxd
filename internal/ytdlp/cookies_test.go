@@ -47,7 +47,8 @@ func TestABrowserYtdlpDoesNotKnowKeepsItsFolderAndItsKey(t *testing.T) {
 	t.Cleanup(func() { keychainTool = real })
 	keychainTool = write("keychain", `echo "$@"`)
 	write("security", `echo "Keychain entry of yt-dlp"`)
-	downloader := write("yt-dlp", `security find-generic-password -w -a Chromium -s "Chromium Safe Storage"`)
+	// What yt-dlp leaves behind when it is stopped goes with the folder it was given.
+	downloader := write("yt-dlp", `echo cookies > "$TMPDIR/temporary.sqlite"; security find-generic-password -w -a Chromium -s "Chromium Safe Storage"`)
 	left := filepath.Join(folder, "tmp")
 	if err := os.Mkdir(left, 0o700); err != nil {
 		t.Fatal(err)

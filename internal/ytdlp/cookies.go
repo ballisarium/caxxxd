@@ -131,34 +131,37 @@ func CookieArgs(browser string) ([]string, error) {
 // keychainTool is the program yt-dlp reads the key of a browser with.
 var keychainTool = "/usr/bin/security"
 
-// lendKey makes yt-dlp ask the Keychain for the key of the browser it was given. It
-// knows the entries of a few browsers only, and asks for the one of Chromium otherwise.
-// It finds the tool for that through PATH, so this one process gets a tool that asks for
-// the right entry. The key itself never passes through caxxxd. The returned function
-// removes the tool again.
+// lendKey prepares a run that reads the cookies of a browser. yt-dlp copies all of them
+// to a temporary file first, and leaves it there when it is stopped while macOS asks for
+// the key, so the run gets a temporary folder of its own. The returned function removes it.
+//
+// yt-dlp knows the Keychain entries of a few browsers only, and asks for the one of
+// Chromium otherwise. It finds the tool for that through PATH, so this one process gets a
+// tool that asks for the right entry. The key itself never passes through caxxxd.
 func lendKey(cmd *exec.Cmd) (func(), error) {
 	none := func() {}
 	at := slices.Index(cmd.Args, "--cookies-from-browser")
 	if at < 0 || at+1 >= len(cmd.Args) {
 		return none, nil
 	}
+	folder, err := os.MkdirTemp("", "caxxxd-key-")
+	if err != nil {
+		return none, fmt.Errorf("prepare the cookies: %w", err)
+	}
+	remove := func() { _ = os.RemoveAll(folder) }
+	cmd.Env = append(cmd.Environ(), "TMPDIR="+folder)
 	for _, source := range cookieSources {
 		argument, err := source.argument()
 		if source.service == "" || err != nil || argument != cmd.Args[at+1] {
 			continue
 		}
-		folder, err := os.MkdirTemp("", "caxxxd-key-")
-		if err != nil {
-			return none, fmt.Errorf("prepare the key of %s: %w", source.apps[0], err)
-		}
-		remove := func() { _ = os.RemoveAll(folder) }
 		script := fmt.Sprintf("#!/bin/sh\nexec '%s' find-generic-password -w -a '%s' -s '%s'\n", keychainTool, source.account, source.service)
 		if err := os.WriteFile(filepath.Join(folder, "security"), []byte(script), 0o700); err != nil {
 			remove()
 			return none, fmt.Errorf("prepare the key of %s: %w", source.apps[0], err)
 		}
-		cmd.Env = append(cmd.Environ(), "PATH="+folder+string(os.PathListSeparator)+os.Getenv("PATH"))
-		return remove, nil
+		cmd.Env = append(cmd.Env, "PATH="+folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+		break
 	}
-	return none, nil
+	return remove, nil
 }

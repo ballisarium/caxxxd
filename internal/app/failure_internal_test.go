@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,23 @@ func TestUnreadableBrowserCookiesNameTheMacOSSetting(t *testing.T) {
 				t.Errorf("%s\ngot %s: %s", output, failure.Category, failure.NextStep)
 			}
 		}
+	}
+}
+
+func TestARefusedKeyIsNotBlamedOnTheSite(t *testing.T) {
+	warnings := []string{"WARNING: find-generic-password failed", "WARNING: cannot decrypt v10 cookies: no key found"}
+	refused := append(slices.Clone(warnings), "ERROR: [generic] Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)")
+	for _, failure := range []Failure{
+		classifyMetadataError(errors.New(strings.Join(refused, "\n"))),
+		classifyDownloadError(errors.New("exit status 1"), refused),
+	} {
+		if failure.Category != FailureCookies || !strings.Contains(failure.NextStep, "choose Allow") {
+			t.Errorf("got %s: %s", failure.Category, failure.NextStep)
+		}
+	}
+	gone := classifyMetadataError(errors.New(strings.Join(append(warnings, "ERROR: [generic] HTTP Error 404: Not Found"), "\n")))
+	if gone.Category != FailureUnavailable {
+		t.Errorf("a page that is gone was reported as %s", gone.Category)
 	}
 }
 
