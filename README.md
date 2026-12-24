@@ -40,7 +40,8 @@ settings of your last download. the bar at the top shows which step you are on.
 the opening menu also has **Web page · beta** for media on a page yt-dlp does not
 know, the queue, and the history. **Download folder** and **Browser cookies** show
 the current settings and are remembered. a link on the command line is looked up
-right away.
+right away. a link that did not open can be tried again from the same screen, also
+with the session of your browser when the site wants one.
 
 use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits. what you
 chose stays chosen when you go back. Esc also stops a lookup, and the link stays in
@@ -85,7 +86,8 @@ downloaded again.
 an item that cannot be downloaded does not stop the others. caxxxd says how many
 were saved, lists the missing ones with their reasons, and lets you try just those
 again or keep what is there. a download you cancel continues where it stopped
-when you start it again. the history remembers a playlist by its folder.
+when you start it again. the history remembers a playlist by its folder. a stream
+that is live right now is left out, because the list would wait for its end.
 
 a clip or a stream picked by hand belongs to one item, so paste the link of that
 item instead. a video link that also names a playlist downloads that video alone.
@@ -223,7 +225,10 @@ pieces that cannot be cut, and then no part is offered.
 ### live streams
 
 a stream that is live now is recorded from the moment the download starts until it
-ends. `Ctrl+C` stops the recording and saves what there is.
+ends. `Ctrl+C` stops the recording and saves what there is, in the format you chose.
+every recording is a file of its own, with the time it began in its name. when the
+connection is lost, caxxxd tries again for about six minutes, and what comes after the
+break goes into another file.
 
 ### browser cookies
 

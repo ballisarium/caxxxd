@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ui"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
@@ -18,8 +17,12 @@ func (a *App) endDone(ctx context.Context) (stage, error) {
 	a.recordHistory()
 	if a.inBatch() {
 		state, detail := resultSaved, "saved"
-		if missing := a.playlist.missing(a.entries()); a.info.Playlist && len(missing) > 0 {
+		switch missing := a.playlist.missing(a.entries()); {
+		case !a.info.Playlist:
+		case len(missing) > 0:
 			state, detail = resultPartial, a.savedLabel()+" saved"
+		case len(a.playlist.files) == 0:
+			state, detail = resultThere, "already there"
 		}
 		detail = strings.Join(append([]string{detail}, a.notes...), " · ")
 		return a.nextInQueue(ctx, queueResult{state: state, label: a.completedLabel(), detail: detail, path: a.resultPath()})
@@ -59,7 +62,7 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 		case 1:
 			a.reveal()
 		case 2:
-			a.replace = true
+			a.replace = path
 			return stageDownload, nil
 		case 3:
 			a.resetForNextDownload()
@@ -73,7 +76,9 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 // endStopped is a download the user stopped. What has arrived stays where it is,
 // and yt-dlp goes on from there the next time.
 func (a *App) endStopped(ctx context.Context) (stage, error) {
+	queued := a.inBatch()
 	a.queueRunning = false
+	a.playlist.stopped = true
 	if a.info.Playlist && !a.playlist.empty() {
 		if len(a.playlist.files) > 0 {
 			a.recordHistory()
@@ -81,17 +86,35 @@ func (a *App) endStopped(ctx context.Context) (stage, error) {
 		return a.reportPlaylist(ctx, true)
 	}
 	switch {
-	case a.mode == domain.MediaModeSubtitles, a.mode == domain.MediaModeCover:
-		a.carry("Download cancelled", "Nothing was saved.")
 	case a.options.Section != nil && a.completedPath != "":
 		a.carry("Clipping cancelled",
 			"The part has arrived, but it was not cut exactly yet. It is kept as "+shown(filepath.Base(a.completedPath)))
+	case a.untagged != "":
+		a.carry("Download cancelled",
+			"The file is complete but for its tags and cover. It is kept as "+shown(filepath.Base(a.untagged)))
+	case !a.kept:
+		a.carry("Download cancelled", "Nothing was saved.")
 	default:
 		a.carry("Download cancelled",
 			"What had already downloaded is kept in the destination.",
 			"Starting the same download again picks up from there.")
 	}
+	if queued {
+		return a.requeue()
+	}
 	return stageReview, nil
+}
+
+// requeue puts the current item back, in front of the others.
+func (a *App) requeue() (stage, error) {
+	item, err := a.selection()
+	if err != nil {
+		return stageQueue, err
+	}
+	a.queue = append([]queuedDownload{item}, a.queue...)
+	a.queueRunning = false
+	a.carryHint("Stopped. What is left waits here.")
+	return stageQueue, nil
 }
 
 // endFailed explains what went wrong. A queue goes on when the reason lies with
@@ -105,6 +128,14 @@ func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 	}
 
 	again := recovery{"Try again", "resume the same download where supported", stageDownload}
+	if a.unread {
+		// Nobody has seen the item, so there is nothing to go back to and change.
+		next, err := a.reportFailure(failure, again, recovery{"Back to the queue", "it waits there with the others", stageReview})
+		if err == nil && next == stageReview {
+			return a.requeue()
+		}
+		return next, err
+	}
 	change := recovery{"Change something", "go back to the review", stageReview}
 	switch {
 	case failure.Category == FailureStream:
@@ -383,7 +414,7 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 	a.failure = failure
 
 	fallback := stageLink
-	if len(ways) > 0 {
+	if len(ways) > 0 && ways[0].next != stageAgain && ways[0].next != stageSignIn {
 		fallback = ways[0].next
 	}
 

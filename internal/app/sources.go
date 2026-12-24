@@ -41,7 +41,7 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 	}
 	if len([]rune(pasted)) == 1 {
 		// Someone is typing an address. The rest of it goes into the field.
-		a.url = pasted
+		a.url, a.batch = pasted, nil
 		return stageLink, nil
 	}
 	if pasted != "" {
@@ -68,7 +68,7 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 	page := ""
 	for {
 		var err error
-		page, err = a.prompt.Text("Web page URL", "Play media in the browser. Blank goes back.", page)
+		page, err = a.ask("Web page URL", "Play media in the browser. Blank goes back.", page)
 		if errors.Is(err, ErrBack) {
 			return stageSource, nil
 		}
@@ -79,8 +79,11 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 		if page == "" {
 			return stageSource, nil
 		}
+		if full := bareAddress(page); full != "" {
+			page = full
+		}
 		if !browser.ValidURL(page) {
-			a.carry("Invalid page URL", "Use an http:// or https:// URL without embedded credentials.")
+			a.reject(page, "That is not a page caxxxd can open", "Start the address with https:// and leave out any name and password.")
 			return stageBrowserPage, nil
 		}
 		open, err := a.askCaptureBrowser(page)
@@ -110,7 +113,7 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 		spinner.Done("Browser capture is ready")
 		a.capture = newManagedCapture(a.capture)
 		a.captureCursor = ""
-		a.url = ""
+		a.url, a.batch = "", nil
 		if !a.sectionFixed {
 			a.options.Section = nil
 		}
@@ -145,7 +148,7 @@ func (a *App) askCaptureBrowser(page string) (func(context.Context, string) (bro
 			port := 0
 			if mode == 2 {
 				a.screen(stageBrowserPage)
-				value, askErr := a.prompt.Text("Chrome debug port", "Enter the loopback port of your running capture browser. Leave blank to go back.", "")
+				value, askErr := a.prompt.Text("Chrome debug port", "The number you gave to --remote-debugging-port, such as 9222. Blank goes back.", "")
 				if errors.Is(askErr, ErrBack) || (askErr == nil && strings.TrimSpace(value) == "") {
 					continue
 				}
@@ -181,6 +184,7 @@ func (a *App) askCapture(ctx context.Context) (stage, error) {
 	}
 	a.console.Hint("Play media to discover streams.")
 	a.console.Hint("Keep browser open. ~ = estimated size.")
+	a.console.Blank()
 	picked, err := a.chooseCapture(ctx)
 	if err != nil {
 		if ended := a.capture.Err(); ended != nil {

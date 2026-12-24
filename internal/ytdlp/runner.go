@@ -31,8 +31,11 @@ const waitGrace = 5 * time.Second
 type RunEvent struct {
 	Parsed Event
 	Log    string
-	Err    error
-	Done   bool
+	// Lost means that ffmpeg has given up a live stream because it could not reach it. It
+	// then ends as if the stream had.
+	Lost bool
+	Err  error
+	Done bool
 }
 
 // Downloader runs yt-dlp and streams its structured output.
@@ -162,6 +165,6 @@ func (w *lineWriter) emit(line string) {
 	// A diagnostic line is the one thing here written to be read by a person,
 	// which is exactly why it must not be able to redraw the screen it lands on.
 	if trimmed := SafeDiagnostic(line); trimmed != "" {
-		w.events <- RunEvent{Log: trimmed}
+		w.events <- RunEvent{Log: trimmed, Lost: strings.Contains(trimmed, "Failed to reload playlist")}
 	}
 }

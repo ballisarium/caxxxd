@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +54,10 @@ const (
 	stageResult
 	// stageBatch goes on with the next of several links.
 	stageBatch
+	// stageAgain asks for a link that failed once more, and stageSignIn does so with the
+	// session of a browser.
+	stageAgain
+	stageSignIn
 )
 
 // stepTitles are the steps the status bar counts. Several stages share one
@@ -61,7 +67,7 @@ var stepTitles = []string{"Link", "Media", "Format", "Review", "Download"}
 // stepOf maps a stage onto its step number.
 func stepOf(current stage) int {
 	switch current {
-	case stageLink, stageBrowserPage, stageCapture, stageBatch:
+	case stageLink, stageBrowserPage, stageCapture, stageBatch, stageAgain:
 		return 1
 	case stageMode:
 		return 2
@@ -85,7 +91,7 @@ func placeOf(current stage) string {
 		return "History"
 	case stageFolder:
 		return "Download folder"
-	case stageCookies:
+	case stageCookies, stageSignIn:
 		return "Browser cookies"
 	default:
 		return ""
@@ -152,6 +158,10 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.changeFolder()
 	case stageCookies:
 		return a.changeCookies()
+	case stageSignIn:
+		return a.signIn()
+	case stageAgain:
+		return a.openAgain(ctx)
 	case stageLink:
 		return a.askLink(ctx)
 	case stageBatch:
@@ -245,10 +255,10 @@ func (a *App) openText(ctx context.Context, text string, back stage) (stage, err
 
 // openLink starts over with a new item.
 func (a *App) openLink(ctx context.Context, link string) (stage, error) {
-	a.url = link
-	if !a.sectionFixed {
+	if !a.sectionFixed && link != a.url {
 		a.options.Section = nil
 	}
+	a.url = link
 	return a.fetchMetadata(ctx)
 }
 
@@ -313,8 +323,14 @@ func (a *App) resolve(ctx context.Context) (outcome, error) {
 	}
 
 	spinner.Done("Found " + info.Title)
+	if info.ID != a.info.ID || info.Platform != a.info.Platform {
+		a.items = nil
+	}
+	// The list may have become shorter since they were chosen.
+	a.items = slices.DeleteFunc(slices.Clone(a.items), func(position int) bool {
+		return !slices.ContainsFunc(info.Entries, func(entry ytdlp.Entry) bool { return entry.Position == position })
+	})
 	a.info = info
-	a.items = nil
 	a.clearManualSelection()
 	return outcomeDone, nil
 }
@@ -338,15 +354,10 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	case errors.As(err, &known):
 		// The rejected URL is not a loaded item. Do not offer it as the next
 		// answer when the user chooses to try another link.
-		a.url = ""
-		ways := []recovery{
-			{"Try another link", "start again from the URL", stageLink},
-			{"Choose a source", "try browser capture or another source", stageSource},
-		}
-		if len(a.batch) > 0 {
-			ways = append([]recovery{{"Skip this link", "go on with the " + a.otherLinks(), stageBatch}}, ways...)
-		}
-		return a.reportFailure(known.failure, ways...)
+		return a.linkFailed(known.failure)
+	case err != nil && len(a.queue)+len(a.batch) > 0:
+		// Ending the program would take the other downloads with it.
+		return a.linkFailed(Failure{Category: FailureChoice, NextStep: upperFirst(err.Error()) + "."})
 	case err != nil:
 		return stageLink, err
 	}
@@ -362,6 +373,54 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 			"It is recorded from the moment the download starts until it ends. Ctrl+C stops earlier and saves what there is.")
 	}
 	return stageMode, nil
+}
+
+// linkFailed says why a link did not open, and what can be done about it.
+func (a *App) linkFailed(failure Failure) (stage, error) {
+	a.failedURL, a.url = a.url, ""
+	var ways []recovery
+	if len(a.batch) > 0 {
+		ways = append(ways, recovery{"Skip this link", "go on without it, " + a.otherLinks() + " to look at", stageBatch})
+	}
+	if failure.signInHelps() {
+		ways = append(ways, recovery{"Browser cookies", "choose the browser you are signed in with, and try the link again", stageSignIn})
+	}
+	if failure.passes() {
+		ways = append(ways, recovery{"Try again", "ask for the same link once more", stageAgain})
+	}
+	ways = append(ways,
+		recovery{"Try another link", "go back to the link field", stageLink},
+		recovery{"Opening menu", "web page capture, cookies, queue, and history", stageSource},
+	)
+	next, err := a.reportFailure(failure, ways...)
+	if next == stageSource {
+		a.batch = nil
+	}
+	return next, err
+}
+
+// openAgain asks for a link that failed once more.
+func (a *App) openAgain(ctx context.Context) (stage, error) {
+	link := a.failedURL
+	a.failedURL = ""
+	if link == "" {
+		return stageLink, nil
+	}
+	a.screen(stageLink)
+	return a.openLink(ctx, link)
+}
+
+// signIn chooses the browser whose session a link needs, and opens the link with it.
+func (a *App) signIn() (stage, error) {
+	before := a.preferences.CookieBrowser
+	next, err := a.changeCookies()
+	if err != nil {
+		return next, err
+	}
+	if a.preferences.CookieBrowser == before {
+		return stageLink, nil
+	}
+	return stageAgain, nil
 }
 
 // showMedia is the heading every later step refers back to.
@@ -639,7 +698,7 @@ func (a *App) askRangeStart() (stage, error) {
 		return stageRangeStart, err
 	}
 
-	if strings.Contains(typed, "-") {
+	if domain.IsTimeRange(typed) {
 		section, parseErr := domain.ParseTimeRange(typed)
 		if parseErr == nil {
 			parseErr = section.ValidateDuration(a.info.Duration)
@@ -702,16 +761,22 @@ func (a *App) askRangeEnd() (stage, error) {
 	return stageReview, nil
 }
 
+// refusal is what a field did not take.
+type refusal struct{ question, typed string }
+
 // ask is a text prompt that gives back what was typed and refused, to be corrected.
 func (a *App) ask(question, hint, initial string) (string, error) {
-	if a.refused != "" {
-		initial, a.refused = a.refused, ""
+	if a.refused.question == question {
+		initial = a.refused.typed
 	}
-	return a.prompt.Text(question, hint, initial)
+	a.refused = refusal{}
+	typed, err := a.prompt.Text(question, hint, initial)
+	a.asked = question
+	return typed, err
 }
 
 func (a *App) reject(typed, title string, body ...string) {
-	a.refused = typed
+	a.refused = refusal{a.asked, typed}
 	a.carry(title, body...)
 }
 
@@ -759,6 +824,9 @@ func (a *App) askVideoQuality() (stage, error) {
 		}
 		if len(a.batch) == 0 {
 			manual = len(choices)
+			if a.manual.chosen() {
+				initial = manual
+			}
 			choices = append(choices, Choice{Label: "Exact streams", Detail: "pick them from the full table"})
 		}
 	}
@@ -942,7 +1010,7 @@ func audioPresetIndex(format domain.AudioFormat) int {
 // audioPresetDetails explains each audio choice in one line, for when the sound
 // this very item has is not known.
 var audioPresetDetails = map[string]string{
-	"source": "as the site has it, nothing is re-encoded",
+	"source": "as the site has it, copied where possible",
 	"opus":   "small and good, for most players",
 	"m4a":    "AAC, for Apple devices",
 	"mp3":    "plays anywhere, usually re-encoded",
@@ -1049,22 +1117,23 @@ func (a *App) confirmLossyConversion(format domain.AudioFormat, known bool) (boo
 
 // chooseStream shows the exact stream table. The row after the last stream is
 // the way back.
-func (a *App) chooseStream(question string, streams []ytdlp.Format) (int, error) {
+func (a *App) chooseStream(question string, streams []ytdlp.Format, chosen string) (int, error) {
+	initial := max(0, slices.IndexFunc(streams, func(stream ytdlp.Format) bool { return stream.ID == chosen }))
 	layout := func(width int) (string, []Choice) {
 		table := tableFor(width)
 		return question + "\n" + table.header(), append(streamChoices(streams, table), backChoice)
 	}
 	if table, ok := a.prompt.(tablePrompter); ok {
-		return table.ChooseRow(layout, 0)
+		return table.ChooseRow(layout, initial)
 	}
 	question, choices := layout(a.console.Width())
-	return a.prompt.Choose(question, choices, 0)
+	return a.prompt.Choose(question, choices, initial)
 }
 
 // askManualVideo picks from anything carrying a picture.
 func (a *App) askManualVideo() (stage, error) {
 	streams := a.videoStreams()
-	picked, err := a.chooseStream("Choose a video stream", streams)
+	picked, err := a.chooseStream("Choose a video stream", streams, a.manual.muxedID+a.manual.videoID)
 	if err != nil {
 		return stageManualVideo, err
 	}
@@ -1106,7 +1175,7 @@ func (a *App) askManualAudio() (stage, error) {
 		question += " to pair with " + a.manual.videoID
 	}
 
-	picked, err := a.chooseStream(question, streams)
+	picked, err := a.chooseStream(question, streams, a.manual.audioID)
 	if err != nil {
 		return stageManualAudio, err
 	}
@@ -1218,6 +1287,8 @@ func (a *App) askCover() (stage, error) {
 	if a.audioFormat == domain.AudioFormatWAV {
 		choices[0].Detail = "WAV cannot hold one"
 		choices[1] = Choice{Label: "As an image", Detail: "next to the file"}
+	} else if !a.info.Playlist {
+		choices[1].Detail = "the image goes next to the file"
 	}
 	picked, err := a.prompt.Choose("Cover", choices, max(0, slices.Index(uses, a.cover)))
 	if err != nil {
@@ -1278,6 +1349,7 @@ func (a *App) reviewFields() []ui.Field {
 			add("Save", "Video · stream "+a.manual.label())
 		}
 		add("Streams", streamSummary(streams, whole))
+		add("Language", a.spokenLanguage(streams...))
 	case domain.MediaModeAudio:
 		stream, known := ytdlp.PresetSound(a.info.Formats, a.audioFormat)
 		if a.manual.audioID != "" {
@@ -1291,6 +1363,7 @@ func (a *App) reviewFields() []ui.Field {
 			if note := conversionNote(codecName(stream.AudioCodec), ytdlp.ConversionOf(stream, a.audioFormat)); note != "" {
 				add("Sound", note)
 			}
+			add("Language", a.spokenLanguage(stream))
 		}
 		if a.info.Playlist || a.info.Cover.Found {
 			cover := coverLabel(a.cover, a.audioFormat)
@@ -1310,7 +1383,7 @@ func (a *App) reviewFields() []ui.Field {
 		add("Save", "Cover · "+coverSize(a.info.Cover))
 	}
 
-	if a.options.Section != nil {
+	if a.options.Section != nil && a.mode != domain.MediaModeCover {
 		part := partLabel(*a.options.Section) + " · " +
 			ui.FormatDuration(float64(a.options.Section.End-a.options.Section.Start)) + " long"
 		if a.mode == domain.MediaModeVideo && !a.manual.chosen() {
@@ -1321,6 +1394,22 @@ func (a *App) reviewFields() []ui.Field {
 	add("Destination", collapseHome(a.outputDir, a.options.Home))
 	add("Space", a.spaceNote())
 	return fields
+}
+
+// spokenLanguage names what is spoken in the chosen streams, for an item that comes in
+// more than one language.
+func (a *App) spokenLanguage(chosen ...ytdlp.Format) string {
+	languages := make(map[string]bool)
+	for _, format := range a.info.Formats {
+		if format.Language != "" {
+			languages[format.Language] = true
+		}
+	}
+	at := slices.IndexFunc(chosen, func(format ytdlp.Format) bool { return format.Language != "" })
+	if len(languages) < 2 || at < 0 {
+		return ""
+	}
+	return chosen[at].LanguageName()
 }
 
 // manualStreams are the streams picked by hand.
@@ -1372,27 +1461,44 @@ func audioFormatLabel(format domain.AudioFormat) string {
 // askDestination edits the download folder. The directory itself is only
 // created when the download starts.
 func (a *App) askDestination() error {
-	typed, err := a.ask(
-		"Download folder",
-		"A full path, for example ~/Movies.",
-		collapseHome(a.outputDir, a.options.Home),
-	)
-	if errors.Is(err, ErrBack) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+	for {
+		typed, err := a.ask(
+			"Download folder",
+			"A full path, for example ~/Movies.",
+			collapseHome(a.outputDir, a.options.Home),
+		)
+		if errors.Is(err, ErrBack) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 
-	expanded := config.ExpandHome(strings.TrimSpace(typed), a.options.Home)
-	if expanded == "" || !filepath.IsAbs(expanded) {
+		expanded := config.ExpandHome(droppedPath(typed, a.options.Home), a.options.Home)
+		if expanded != "" && filepath.IsAbs(expanded) {
+			a.outputDir = filepath.Clean(expanded)
+			return nil
+		}
 		a.reject(typed, "That is not a folder caxxxd can use",
 			"Enter a full path, for example ~/Movies. The folder is created when the download starts.")
-		return nil
+		a.screen(a.current)
 	}
+}
 
-	a.outputDir = filepath.Clean(expanded)
-	return nil
+// shellEscape is a character a terminal has put a backslash before.
+var shellEscape = regexp.MustCompile(`\\([^A-Za-z0-9])`)
+
+// droppedPath reads a path that was dragged into the window from Finder. The terminal
+// writes it for a shell. A folder can also have a backslash in its real name.
+func droppedPath(typed, home string) string {
+	typed = strings.TrimSpace(typed)
+	if len(typed) > 1 && (typed[0] == '\'' || typed[0] == '"') && typed[len(typed)-1] == typed[0] {
+		return typed[1 : len(typed)-1]
+	}
+	if _, err := os.Stat(config.ExpandHome(typed, home)); err == nil {
+		return typed
+	}
+	return shellEscape.ReplaceAllString(typed, "$1")
 }
 
 // changeFolder sets the download folder from the opening menu, where there is

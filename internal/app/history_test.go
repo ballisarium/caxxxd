@@ -101,11 +101,15 @@ func TestAskHistoryListsUnavailableFileAndRepeatRestoresSettings(t *testing.T) {
 	if app.url != "" || app.initialURL != "" || app.info.Title != "" {
 		t.Fatalf("repeat retained old link state: url=%q initial=%q info=%#v", app.url, app.initialURL, app.info)
 	}
-	if app.outputDir != filepath.Dir(path) || app.preferences.OutputDir != filepath.Dir(path) {
-		t.Fatalf("repeat output directory = %q, preferences = %q, want %q", app.outputDir, app.preferences.OutputDir, filepath.Dir(path))
+	if app.outputDir != filepath.Dir(path) {
+		t.Fatalf("repeat output directory = %q, want %q", app.outputDir, filepath.Dir(path))
 	}
-	if app.mode != domain.MediaModeAudio || app.audioFormat != domain.AudioFormatFLAC || app.preferences.AudioFormat != domain.AudioFormatFLAC {
-		t.Fatalf("repeat audio settings = mode %q, format %q, preference %q", app.mode, app.audioFormat, app.preferences.AudioFormat)
+	if app.mode != domain.MediaModeAudio || app.audioFormat != domain.AudioFormatFLAC {
+		t.Fatalf("repeat audio settings = mode %q, format %q", app.mode, app.audioFormat)
+	}
+	// Nothing has been downloaded with them yet, so they are not remembered.
+	if app.preferences.OutputDir != "previous-output" || app.preferences.AudioFormat != domain.AudioFormatMP3 {
+		t.Fatalf("repeat changed the preferences: %+v", app.preferences)
 	}
 	if openCalls != 0 || revealCalls != 0 {
 		t.Fatalf("missing file actions were invoked: open=%d reveal=%d", openCalls, revealCalls)
@@ -152,8 +156,8 @@ func TestAskHistoryRepeatRestoresVideoContainer(t *testing.T) {
 	if next != stageLink || app.mode != domain.MediaModeVideo {
 		t.Fatalf("repeat returned stage %v with mode %q", next, app.mode)
 	}
-	if app.container != domain.VideoContainerWebM || app.preferences.VideoContainer != domain.VideoContainerWebM {
-		t.Fatalf("repeat video container = %q, preference = %q", app.container, app.preferences.VideoContainer)
+	if app.container != domain.VideoContainerWebM {
+		t.Fatalf("repeat video container = %q", app.container)
 	}
 	if app.outputDir != filepath.Dir(path) {
 		t.Fatalf("repeat output directory = %q, want %q", app.outputDir, filepath.Dir(path))

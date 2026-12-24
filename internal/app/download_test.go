@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,7 +190,7 @@ func TestInvalidDownloadedSubtitlesDoNotReportSuccess(t *testing.T) {
 	}).run()
 
 	session.requireScripted()
-	session.requireDrawn("Subtitle conversion failed", "no valid timing line")
+	session.requireDrawn("No subtitles were saved", "no valid timing line")
 	session.requireNotDrawn("Download complete")
 	files, err := os.ReadDir(session.outputDir)
 	if err != nil {
@@ -436,7 +437,13 @@ func TestAFailureCanBeAnsweredByChangingSomething(t *testing.T) {
 }
 
 func TestCancellationIsNotAFailure(t *testing.T) {
-	downloader := newFakeDownloader(doneEvent(context.Canceled))
+	path := filepath.Join(t.TempDir(), "Example Video.webm")
+	downloader := newFakeDownloader(ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventName, FilePath: path}}, doneEvent(context.Canceled))
+	downloader.onStart = func([]string) {
+		if err := os.WriteFile(path+".part", []byte("what came"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
 
 	session := downloadSession(t, downloader).run()
 
@@ -743,5 +750,57 @@ func TestSeveralLanguagesAreSavedTogetherWithTheirTimes(t *testing.T) {
 	}
 	if entries := historyOf(t, s); len(entries) != 2 {
 		t.Fatalf("history = %+v, want both files", entries)
+	}
+}
+
+// unfinished is a run that is stopped while yt-dlp works on a file.
+func unfinished(t *testing.T, left ...string) *session {
+	t.Helper()
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Downloader = downloader
+	})
+	downloader.setScript(ytdlp.RunEvent{Parsed: ytdlp.Event{
+		Kind: ytdlp.EventName, FilePath: filepath.Join(s.outputDir, "Example [abc123] [MP3].webm"),
+	}}, doneEvent(context.Canceled))
+	downloader.onStart = func([]string) {
+		for _, name := range left {
+			if err := os.WriteFile(filepath.Join(s.outputDir, name), []byte("media"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	return s.run()
+}
+
+func TestAStoppedDownloadLeavesNothingThatPassesForTheResult(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		left, kept []string
+		said       string
+	}{
+		{"nothing came", nil, nil, "Nothing was saved."},
+		{"some of it", []string{"Example [abc123] [MP3].webm.part"}, []string{"Example [abc123] [MP3].webm.part"}, "picks up from there"},
+		{"stopped while it was converted", []string{"Example [abc123] [MP3].webm", "Example [abc123] [MP3].mp3"},
+			[]string{"Example [abc123] [MP3].webm"}, "picks up from there"},
+		{"stopped before the tags", []string{"Example [abc123] [MP3].mp3", "Example [abc123] [MP3].jpg"},
+			[]string{"Example [abc123] [MP3] (no tags).mp3"}, "complete but for its tags and cover"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := unfinished(t, test.left...)
+			s.requireScripted()
+			s.requireDrawn("Download cancelled", test.said)
+			entries, err := os.ReadDir(s.outputDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept []string
+			for _, entry := range entries {
+				kept = append(kept, entry.Name())
+			}
+			if !slices.Equal(kept, test.kept) {
+				t.Fatalf("the folder holds %q, want %q", kept, test.kept)
+			}
+		})
 	}
 }

@@ -16,6 +16,10 @@ const (
 	EventCompletedFile
 	EventCover
 	EventItem
+	// EventName is the name yt-dlp gives the file it is about to download.
+	EventName
+	// EventLive is an item of a list that is left out because it is live.
+	EventLive
 )
 
 const progressFieldCount = 6
@@ -82,6 +86,7 @@ type Item struct {
 	// List is the name of the list it is in, which can be one inside another.
 	List    string
 	Preview bool
+	Live    bool
 }
 
 // parseItem reads the JSON behind itemMarker. The title is quoted in it, so one
@@ -96,6 +101,7 @@ func parseItem(payload string) (Item, error) {
 		ID       json.RawMessage `json:"id"`
 		Site     string          `json:"extractor_key"`
 		Title    string          `json:"title"`
+		Live     bool            `json:"is_live"`
 	}
 	if err := decode([]byte(payload), &raw); err != nil {
 		return Item{}, err
@@ -103,7 +109,7 @@ func parseItem(payload string) (Item, error) {
 	return Item{
 		Index: raw.Index, Position: raw.Position, Total: raw.Total,
 		ID: idText(raw.ID), Site: raw.Site, Title: sanitize(raw.Title), List: sanitize(raw.List),
-		Preview: previewID.MatchString(raw.FormatID),
+		Preview: previewID.MatchString(raw.FormatID), Live: raw.Live,
 	}, nil
 }
 
@@ -144,6 +150,11 @@ func ParseOutputLine(line string) (Event, bool) {
 			return Event{}, false
 		}
 		return Event{Kind: EventItem, Item: item}, true
+	case strings.HasPrefix(line, nameMarker):
+		return pathEvent(EventName, strings.TrimPrefix(line, nameMarker))
+	case strings.HasPrefix(line, seenMarker):
+		item, err := parseItem(strings.TrimPrefix(line, seenMarker))
+		return Event{Kind: EventLive, Item: item}, err == nil && item.Live
 	default:
 		return Event{}, false
 	}

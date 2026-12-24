@@ -20,7 +20,13 @@ func trackChoice(track ytdlp.SubtitleTrack) Choice {
 // askSubtitleTrack picks a language and source, the most useful ones first. More of
 // them can be added from the review.
 func (a *App) askSubtitleTrack() (stage, error) {
-	choices := make([]Choice, 0, len(a.info.Subtitles)+1)
+	choices := make([]Choice, 0, len(a.info.Subtitles)+2)
+	several := 0
+	if len(a.subtitles) > 1 {
+		// One of the rows below would replace them all.
+		several = 1
+		choices = append(choices, Choice{Label: subtitleLabel(a.subtitles), Detail: "chosen already"})
+	}
 	initial := 0
 	for index, track := range a.info.Subtitles {
 		choices = append(choices, trackChoice(track))
@@ -37,7 +43,9 @@ func (a *App) askSubtitleTrack() (stage, error) {
 	if picked == len(choices)-1 {
 		return stageMode, nil
 	}
-	a.subtitles = []ytdlp.SubtitleTrack{a.info.Subtitles[picked]}
+	if picked >= several {
+		a.subtitles = []ytdlp.SubtitleTrack{a.info.Subtitles[picked-several]}
+	}
 	return stageReview, nil
 }
 

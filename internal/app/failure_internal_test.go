@@ -49,7 +49,7 @@ func TestSiteCookieRequestIsNotACookieReadFailure(t *testing.T) {
 				"Extracted 42 cookies from chrome (3 could not be decrypted)", output,
 			}),
 		} {
-			if failure.Category != FailureSignIn || !strings.Contains(failure.NextStep, "caxxxd --cookies") {
+			if failure.Category != FailureSignIn || !strings.Contains(failure.NextStep, "under Browser cookies") {
 				t.Errorf("%s\ngot %s: %s", output, failure.Category, failure.NextStep)
 			}
 		}

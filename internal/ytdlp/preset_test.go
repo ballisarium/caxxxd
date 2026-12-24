@@ -57,6 +57,18 @@ func TestPresetStreamsAreTheOnesTheSelectorTakes(t *testing.T) {
 		{ID: "1080", Extension: "mp4", Width: 1080, Height: 1920, VideoCodec: "avc1.640028", AudioCodec: "none"},
 		{ID: "2160", Extension: "mp4", Width: 2160, Height: 3840, VideoCodec: "avc1.640028", AudioCodec: "none"},
 	}
+	// A stream nobody says anything about can be sound alone, as one of YouTube's is.
+	nameless := []ytdlp.Format{
+		{ID: "251", VideoCodec: "none", AudioCodec: "opus"},
+		{ID: "160", Extension: "mp4", Height: 144, VideoCodec: "avc1.4d400c", AudioCodec: "none"},
+		{ID: "773", Extension: "mp4"},
+	}
+	// The original in one codec and a dub in the other.
+	dubbed := []ytdlp.Format{
+		{ID: "dub", VideoCodec: "none", AudioCodec: "mp4a.40.2", Language: "de"},
+		{ID: "original", VideoCodec: "none", AudioCodec: "opus", Language: "en"},
+		{ID: "137", Extension: "mp4", Height: 1080, VideoCodec: "avc1.640028", AudioCodec: "none"},
+	}
 	silent := []ytdlp.Format{{ID: "mute", Extension: "mp4", Height: 720, VideoCodec: "vp9", AudioCodec: "none"}}
 
 	tests := []struct {
@@ -69,6 +81,10 @@ func TestPresetStreamsAreTheOnesTheSelectorTakes(t *testing.T) {
 		{"best in MKV", site, domain.VideoContainerMKV, 0, "401+251"},
 		{"best in MP4 is not capped by its codec", site, domain.VideoContainerMP4, 0, "401+140"},
 		{"compatible MP4 stays with H.264", site, domain.VideoContainerMP4H264, 0, "137+140"},
+		{"a size with a nameless stream around", nameless, domain.VideoContainerMKV, 144, "160+251"},
+		{"nothing but a nameless stream", nameless[2:], domain.VideoContainerMKV, 144, "773"},
+		{"no dub for the sake of its codec", dubbed, domain.VideoContainerMP4, 0, "137+original"},
+		{"a dub where nothing else fits", dubbed, domain.VideoContainerMP4H264, 0, "137+dub"},
 		{"best in WebM", site, domain.VideoContainerWebM, 0, "401+251"},
 		{"a height limit", site, domain.VideoContainerMP4, 1080, "248+140"},
 		{"a limit for an upright picture", upright, domain.VideoContainerMP4, 1080, "1080+aac"},
@@ -107,6 +123,8 @@ func TestPresetStreamsAreTheOnesTheSelectorTakes(t *testing.T) {
 func TestSoundIsNotEncodedAgainWithoutNeed(t *testing.T) {
 	aac := ytdlp.Format{ID: "140", Extension: "m4a", VideoCodec: "none", AudioCodec: "mp4a.40.2", AudioBitrate: 128}
 	opus := ytdlp.Format{ID: "251", Extension: "webm", VideoCodec: "none", AudioCodec: "opus", AudioBitrate: 160}
+	dub, original := aac, opus
+	dub.ID, dub.Language, original.Language = "dub", "de", "en"
 	poor := ytdlp.Format{ID: "139", Extension: "m4a", VideoCodec: "none", AudioCodec: "mp4a.40.5", AudioBitrate: 48}
 
 	for _, test := range []struct {
@@ -119,6 +137,7 @@ func TestSoundIsNotEncodedAgainWithoutNeed(t *testing.T) {
 		{"original", []ytdlp.Format{aac, opus}, domain.AudioFormatSource, "251", ytdlp.ConversionNone},
 		{"M4A takes the AAC", []ytdlp.Format{aac, opus}, domain.AudioFormatM4A, "140", ytdlp.ConversionNone},
 		{"unless it is much poorer", []ytdlp.Format{poor, opus}, domain.AudioFormatM4A, "251", ytdlp.ConversionLossy},
+		{"or a dub", []ytdlp.Format{dub, original}, domain.AudioFormatM4A, "251", ytdlp.ConversionLossy},
 		{"Opus takes the Opus", []ytdlp.Format{opus, aac}, domain.AudioFormatOpus, "251", ytdlp.ConversionNone},
 		{"MP3 has to be made", []ytdlp.Format{aac, opus}, domain.AudioFormatMP3, "251", ytdlp.ConversionLossy},
 		{"FLAC from a lossy source", []ytdlp.Format{aac}, domain.AudioFormatFLAC, "140", ytdlp.ConversionPadded},

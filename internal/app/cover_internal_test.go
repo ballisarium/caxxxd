@@ -83,3 +83,13 @@ func TestACoverNeverReplacesAnotherFile(t *testing.T) {
 		t.Fatalf("the file that was there now says %q", kept)
 	}
 }
+
+func TestAPictureIsToldFromAPage(t *testing.T) {
+	folder := t.TempDir()
+	if path := write(t, "\x00\x00\x00\x20ftypavif\x00\x00\x00\x00", folder, "cover.avif"); !isPicture(path) {
+		t.Fatal("an AVIF was not taken for a picture")
+	}
+	if path := write(t, "<!doctype html><title>Sign in</title>", folder, "cover.jpg"); isPicture(path) {
+		t.Fatal("a page was taken for a picture")
+	}
+}

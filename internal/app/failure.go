@@ -43,7 +43,7 @@ const (
 	FailureCancelled       FailureCategory = "Download cancelled"
 	FailureProcessing      FailureCategory = "Processing failed"
 	FailureClipping        FailureCategory = "Clipping failed"
-	FailureSubtitles       FailureCategory = "Subtitle conversion failed"
+	FailureSubtitles       FailureCategory = "No subtitles were saved"
 	FailureSilent          FailureCategory = "There are no words"
 	FailureNoCover         FailureCategory = "No cover was saved"
 	FailureStream          FailureCategory = "The browser stream is gone"
@@ -123,9 +123,9 @@ var reasons = []reason{
 		FailureProcessing, "The download arrived, but ffmpeg could not finish the file. The details say why. Another format may work."},
 
 	{[]string{"not a bot", "captcha", "anti-bot"},
-		FailureRobot, "Wait a while, or choose your signed-in browser with caxxxd --cookies."},
+		FailureRobot, "Wait a while, or choose your signed-in browser under Browser cookies."},
 	{[]string{"confirm your age", "age-restricted", "age restricted"},
-		FailureSignIn, "The item has an age limit. Choose a browser where you are signed in with caxxxd --cookies."},
+		FailureSignIn, "The item has an age limit. Choose a browser where you are signed in under Browser cookies."},
 	{[]string{"in your country", "geo restriction", "geo-restricted", "from your location", "in your region"},
 		FailureRestricted, "The site does not offer this item where you are."},
 	{[]string{"drm protect", "drm-protect", "protected by drm", "is drm"},
@@ -133,15 +133,19 @@ var reasons = []reason{
 	{[]string{"will begin in", "premieres in", "not currently live", "has not started", "is upcoming", "is offline"},
 		FailureNotStarted, "Try again once it has started."},
 	{[]string{"private video", "video is private", "is private"},
-		FailurePrivate, "Only people its owner invited can open it. If you are one, choose your signed-in browser with caxxxd --cookies."},
+		FailurePrivate, "Only people its owner invited can open it. If you are one, choose your signed-in browser under Browser cookies."},
 	{[]string{"members-only", "join this channel", "for members", "subscribers only", "premium"},
-		FailureMembers, "If you are a member, choose your signed-in browser with caxxxd --cookies."},
+		FailureMembers, "If you are a member, choose your signed-in browser under Browser cookies."},
 	{[]string{"--cookies", "registered users", "are needed", "login required", "log in to", "logged in", "logged-in", "sign in"},
-		FailureSignIn, "Open the item in your browser and sign in if asked, then choose that browser with caxxxd --cookies."},
+		FailureSignIn, "Open the item in your browser and sign in if asked, then choose that browser under Browser cookies."},
 	{[]string{"http error 429", "too many requests", "rate-limit", "rate limit"},
 		FailureTooMany, "The site asks to slow down. Wait a few minutes and try again."},
 	{[]string{"http error 401", "http error 403", "403 forbidden", "ip address is blocked", "access denied"},
-		FailureAccess, "Update yt-dlp (brew upgrade yt-dlp), or choose your signed-in browser with caxxxd --cookies and try again."},
+		FailureAccess, "Update yt-dlp (brew upgrade yt-dlp), or choose your signed-in browser under Browser cookies and try again."},
+	{[]string{"unable to download video subtitles"},
+		FailureSubtitles, "The site did not send this track. Choose another one, or try again later."},
+	{[]string{"fragment not found", "unable to continue"},
+		FailureNetwork, "A piece of it did not arrive. Try again, or choose another quality."},
 	{[]string{"http error 5"},
 		FailureNetwork, "The site has a problem of its own. Try again later."},
 	{[]string{"unavailable", "is not available", "no longer available", "not available anymore", "has been removed", "been deleted",
@@ -160,6 +164,24 @@ var reasons = []reason{
 		FailureNetwork, "The site did not answer in time. Check your connection and try again."},
 	{[]string{"connection", "http error", "unable to download", "temporary failure"},
 		FailureNetwork, "Check your connection and try again."},
+}
+
+// signInHelps reports whether the site may open the item to someone it knows.
+func (f Failure) signInHelps() bool {
+	switch f.Category {
+	case FailureRobot, FailureSignIn, FailurePrivate, FailureMembers, FailureAccess, FailureCookies:
+		return true
+	}
+	return false
+}
+
+// passes reports whether the same link can work a little later.
+func (f Failure) passes() bool {
+	switch f.Category {
+	case FailureNetwork, FailureTooMany, FailureRobot, FailureNotStarted, FailureTool:
+		return true
+	}
+	return false
 }
 
 // classify finds the reason in what yt-dlp wrote.
@@ -325,7 +347,7 @@ func classifyDownloadError(err error, logs []string) Failure {
 
 func cookieFailure(detail string) Failure {
 	return Failure{Category: FailureCookies,
-		NextStep: "macOS may be blocking this terminal. Allow it in System Settings > Privacy & Security > Full Disk Access, then quit and reopen it. Or choose another browser with caxxxd --cookies.",
+		NextStep: "macOS may be blocking this terminal. Allow it in System Settings > Privacy & Security > Full Disk Access, then quit and reopen it. Or choose another browser under Browser cookies.",
 		Detail:   detail}
 }
 
@@ -357,7 +379,7 @@ func classifyClipError(err error, kept string) Failure {
 func classifyTranscriptError(err error) Failure {
 	return Failure{
 		Category: FailureSubtitles,
-		NextStep: "The subtitle track was downloaded, but caxxxd could not turn it into text. Try the same track again.",
+		NextStep: "The subtitle track was downloaded, but caxxxd could not turn it into text. Choose another one, or try again later.",
 		Detail:   strings.TrimSpace(err.Error()),
 	}
 }

@@ -35,8 +35,12 @@ type playlistRun struct {
 	// was already being downloaded.
 	trouble   map[string]string
 	troubleAt map[int]string
+	// streaming are the items that were left out because they are live, by ID.
+	streaming map[string]bool
 
 	previews map[string]bool
+	// stopped says that the user ended the last run before it was through.
+	stopped bool
 
 	// reached is as far as the bar has got. An item made of two streams counts
 	// from zero twice, and the bar of the whole list must not go back for it.
@@ -49,8 +53,8 @@ func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, f
 	if r.choice != choice || r.done == nil {
 		*r = playlistRun{choice: choice, nested: nested, done: map[string]bool{}, at: map[int]bool{}}
 	}
-	r.item, r.reached, r.there = ytdlp.Item{}, 0, nil
-	r.trouble, r.troubleAt = map[string]string{}, map[int]string{}
+	r.item, r.reached, r.there, r.stopped = ytdlp.Item{}, 0, nil, false
+	r.trouble, r.troubleAt, r.streaming = map[string]string{}, map[int]string{}, map[string]bool{}
 
 	for _, entry := range entries {
 		path, onDisk := finished[entry.Position]
@@ -129,6 +133,17 @@ func sameFile(first, second string) bool {
 	return err == nil && os.SameFile(one, two)
 }
 
+// liveInList is why a list does not save a stream that is live: it would wait for its end.
+const liveInList = "It is live right now. Open it by itself to record it."
+
+func (r *playlistRun) live(item ytdlp.Item) {
+	if r.streaming != nil {
+		r.streaming[item.ID] = true
+	}
+}
+
+func (r *playlistRun) onlyLive() bool { return r.empty() && len(r.streaming) > 0 }
+
 // troubleWith is how yt-dlp starts an error about one item.
 var troubleWith = regexp.MustCompile(`^ERROR: \[[^\]]+\] ([^:\s]+): `)
 
@@ -164,11 +179,16 @@ func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 			continue
 		}
 		item := lost{entry: entry, reason: "yt-dlp gave no reason", passing: true}
+		if r.stopped {
+			item.reason = "not downloaded yet"
+		}
 		line := r.trouble[entry.ID]
 		if line == "" {
 			line = r.troubleAt[entry.Position]
 		}
-		if line != "" {
+		if r.streaming[entry.ID] {
+			item.reason, item.passing = "live right now, open it by itself", false
+		} else if line != "" {
 			item.reason, item.passing = troubleLabel(line)
 		} else if entry.Gone {
 			item.reason, item.passing = "removed or private", false
@@ -307,7 +327,7 @@ func previewNote(count int) string {
 }
 
 // previewReason is why a site gives a preview and what can be done about it.
-const previewReason = "The site keeps the full track for subscribers. If you are one, choose your signed-in browser with caxxxd --cookies."
+const previewReason = "The site keeps the full track for subscribers. If you are one, choose your signed-in browser under Browser cookies."
 
 // previewOnly reports whether the site gives nothing but previews of an item.
 func previewOnly(formats []ytdlp.Format) bool {

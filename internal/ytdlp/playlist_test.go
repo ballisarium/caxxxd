@@ -218,7 +218,7 @@ func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_title|)s:^"+shortTitle("caxxxd_list", "49"))
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortTitle("caxxxd_list", "9"))
 	assertContainsSequence(t, args, "--parse-metadata", `video:%(format_id)s:(?P<caxxxd_preview>_preview)(?:-[0-9]+)?$`)
-	assertContainsSequence(t, args, "--print", "before_dl:__CAXXXD_ITEM__%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title})j")
+	assertContainsSequence(t, args, "--print", "before_dl:__CAXXXD_ITEM__%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title,is_live})j")
 	assertContainsSequence(t, args, "--concat-playlist", "never")
 
 	request.Items, request.Archive = []int{9, 2, 1, 3, 9}, "/tmp/archive"

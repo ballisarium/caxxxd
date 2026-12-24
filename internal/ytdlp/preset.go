@@ -83,15 +83,17 @@ type limit struct {
 	holds  func(Format) bool
 }
 
-func limits(lines int) []limit {
-	if lines <= 0 {
-		return []limit{{"", func(Format) bool { return true }}}
-	}
+func limits(lines int, orUnknown bool) []limit {
 	number := strconv.Itoa(lines)
+	switch {
+	case lines <= 0:
+		return []limit{{"", func(Format) bool { return true }}}
+	case orUnknown:
+		return []limit{{"[height<=?" + number + "]", func(f Format) bool { return f.Height <= lines }}}
+	}
 	return []limit{
 		{"[aspect_ratio<1][width<=" + number + "]", func(f Format) bool { return f.upright() && f.Width <= lines }},
-		// A site that does not say how tall a picture is may have nothing else.
-		{"[height<=?" + number + "]", func(f Format) bool { return f.Height <= lines }},
+		{"[height<=" + number + "]", func(f Format) bool { return f.Height > 0 && f.Height <= lines }},
 	}
 }
 
@@ -101,6 +103,8 @@ type pick struct {
 	kind       string
 	conditions []condition
 	lines      int
+	// orUnknown also takes a picture nobody says the size of.
+	orUnknown bool
 }
 
 func (p pick) selector() string {
@@ -112,15 +116,18 @@ func (p pick) selector() string {
 		return text
 	}
 	var alternatives []string
-	for _, limit := range limits(p.lines) {
+	for _, limit := range limits(p.lines, p.orUnknown) {
 		alternatives = append(alternatives, text+limit.filter)
+	}
+	if len(alternatives) == 1 {
+		return alternatives[0]
 	}
 	return "(" + strings.Join(alternatives, "/") + ")"
 }
 
 // from finds the stream among formats, which yt-dlp lists worst to best.
 func (p pick) from(formats []Format) (Format, bool) {
-	for _, limit := range limits(p.lines) {
+	for _, limit := range limits(p.lines, p.orUnknown) {
 		if format, ok := p.within(formats, limit); ok {
 			return format, true
 		}
@@ -169,17 +176,28 @@ func (p pick) within(formats []Format, limit limit) (Format, bool) {
 
 // presetPicks is how a preset chooses, as alternatives in order of preference.
 // Each is either a picture with sound to go with it, or one combined stream.
-func presetPicks(container domain.VideoContainer, maxLines int) [][]pick {
-	picture := func(conditions ...condition) pick { return pick{"bv*", conditions, maxLines} }
-	combined := func(conditions ...condition) pick { return pick{"b", conditions, maxLines} }
-	sound := func(conditions ...condition) pick { return pick{"ba", conditions, 0} }
+//
+// A stream without a size can be anything, also sound alone under another name. It
+// is taken only where no other is small enough.
+func presetPicks(container domain.VideoContainer, maxLines int, language string) [][]pick {
+	picks := containerPicks(container, maxLines, false, language)
+	if maxLines > 0 {
+		picks = append(picks, containerPicks(container, maxLines, true, language)...)
+	}
+	return picks
+}
+
+func containerPicks(container domain.VideoContainer, maxLines int, orUnknown bool, language string) [][]pick {
+	picture := func(conditions ...condition) pick { return pick{"bv*", conditions, maxLines, orUnknown} }
+	combined := func(conditions ...condition) pick { return pick{"b", conditions, maxLines, orUnknown} }
+	sound := func(conditions ...condition) pick { return pick{kind: "ba", conditions: conditions} }
 
 	switch container {
 	case domain.VideoContainerMP4:
 		// The picture matters more than the sound here. Where the best one comes
 		// with sound of its own, that sound stays, AAC or not.
 		return [][]pick{
-			{picture(fitsMP4), sound(isAAC)},
+			{picture(fitsMP4), sound(isAAC, spoken(language))},
 			{picture(fitsMP4), sound()},
 			{combined(fitsMP4)},
 		}
@@ -187,11 +205,13 @@ func presetPicks(container domain.VideoContainer, maxLines int) [][]pick {
 		// The codecs are what this choice is about, so a stream that comes
 		// without their names, as many combined ones do, is not a guess to make.
 		return [][]pick{
+			{picture(isH264, mergedAAC), sound(isAAC, spoken(language))},
 			{picture(isH264, mergedAAC), sound(isAAC)},
 			{combined(isH264, mergedAAC)},
 		}
 	case domain.VideoContainerWebM:
 		return [][]pick{
+			{picture(webmPicture, mergedOpus), sound(webmSound, spoken(language))},
 			{picture(webmPicture, mergedOpus), sound(webmSound)},
 			{combined(webmPicture, mergedOpus)},
 			{combined(isWebM, hasPicture)},
@@ -206,10 +226,10 @@ func presetPicks(container domain.VideoContainer, maxLines int) [][]pick {
 //
 // Nobody has seen what every item of a playlist offers. One with nothing small
 // enough is saved in the smallest size there is, rather than not at all.
-func presetVideoSelector(container domain.VideoContainer, maxLines int, playlist bool) string {
-	alternatives := presetPicks(container, maxLines)
+func presetVideoSelector(container domain.VideoContainer, maxLines int, language string, playlist bool) string {
+	alternatives := presetPicks(container, maxLines, language)
 	if playlist && maxLines > 0 {
-		for _, picks := range presetPicks(container, 0) {
+		for _, picks := range presetPicks(container, 0, language) {
 			picks[0].kind = "w" + strings.TrimPrefix(picks[0].kind, "b")
 			alternatives = append(alternatives, picks)
 		}
@@ -223,13 +243,13 @@ func presetVideoSelector(container domain.VideoContainer, maxLines int, playlist
 		}
 		selectors = append(selectors, strings.Join(parts, "+"))
 	}
-	return strings.Join(selectors, "/")
+	return strings.Join(slices.Compact(selectors), "/")
 }
 
 // PresetStreams reports which of formats a preset ends up with: one combined
 // stream, or a picture and its sound. It is empty when nothing fits.
 func PresetStreams(formats []Format, container domain.VideoContainer, maxLines int) []Format {
-	for _, picks := range presetPicks(container, maxLines) {
+	for _, picks := range presetPicks(container, maxLines, BestLanguage(formats)) {
 		var streams []Format
 		for _, pick := range picks {
 			if stream, ok := pick.from(formats); ok {
@@ -266,9 +286,9 @@ func PictureSizes(formats []Format) []int {
 // quality. So the first is worth having, unless it is much the poorer of the two.
 // Lossless sound is better than either: made from it, a file is encoded once, as
 // the one of the site was, and at a higher rate.
-func audioPicks(format domain.AudioFormat) []pick {
+func audioPicks(format domain.AudioFormat, language string) []pick {
 	picks := []pick{{kind: "ba"}, {kind: "b"}}
-	lossless := pick{kind: "ba", conditions: []condition{isLossless}}
+	lossless := pick{kind: "ba", conditions: []condition{isLossless, spoken(language)}}
 	var same []condition
 	switch format {
 	case domain.AudioFormatFLAC, domain.AudioFormatWAV:
@@ -282,7 +302,24 @@ func audioPicks(format domain.AudioFormat) []pick {
 	default:
 		return picks
 	}
-	return append([]pick{lossless, {kind: "ba", conditions: same}}, picks...)
+	return append([]pick{lossless, {kind: "ba", conditions: append(same, spoken(language))}}, picks...)
+}
+
+// spoken keeps to one language, so that no dub is taken for the sake of its codec. A
+// site need not say which it is.
+func spoken(language string) condition {
+	if !plainLanguage.MatchString(language) {
+		return condition{"", func(Format) bool { return true }}
+	}
+	return condition{"[language=?" + language + "]", func(f Format) bool { return f.Language == "" || f.Language == language }}
+}
+
+var plainLanguage = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// BestLanguage is the one yt-dlp puts first, which is that of the original.
+func BestLanguage(formats []Format) string {
+	stream, _ := pick{kind: "ba"}.from(formats)
+	return stream.Language
 }
 
 // atLeast wants a bitrate in kbps. orUnknown also takes a stream without one.
@@ -311,9 +348,9 @@ func extractable(codec string) bool {
 	return codec == "" || copyable.MatchString(codec)
 }
 
-func presetAudioSelector(format domain.AudioFormat) string {
+func presetAudioSelector(format domain.AudioFormat, language string) string {
 	var selectors []string
-	for _, pick := range audioPicks(format) {
+	for _, pick := range audioPicks(format, language) {
 		selectors = append(selectors, pick.selector())
 	}
 	return strings.Join(selectors, "/")
@@ -321,7 +358,7 @@ func presetAudioSelector(format domain.AudioFormat) string {
 
 // PresetSound reports which of formats an audio file is made from.
 func PresetSound(formats []Format, format domain.AudioFormat) (Format, bool) {
-	for _, pick := range audioPicks(format) {
+	for _, pick := range audioPicks(format, BestLanguage(formats)) {
 		if stream, ok := pick.from(formats); ok {
 			return stream, true
 		}

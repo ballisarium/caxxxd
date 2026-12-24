@@ -20,6 +20,8 @@ const (
 	fileMarker        = "__CAXXXD_FILE__"
 	coverMarker       = "__CAXXXD_COVER__"
 	itemMarker        = "__CAXXXD_ITEM__"
+	nameMarker        = "__CAXXXD_NAME__"
+	seenMarker        = "__CAXXXD_SEEN__"
 )
 
 // DownloadRequest is a fully resolved download: what to fetch, how, and where.
@@ -32,6 +34,11 @@ type DownloadRequest struct {
 	// ID and Site are what the lookup called the item and its extractor.
 	ID   string
 	Site string
+	// Title is what the lookup called it. It tells apart two items that have one ID on
+	// different sites. Without one nothing is compared.
+	Title string
+	// Language is that of the original, as BestLanguage finds it.
+	Language string
 	// Streams are those the choice below comes down to, as far as the lookup says.
 	Streams       []Format
 	Mode          domain.MediaMode
@@ -59,6 +66,9 @@ type DownloadRequest struct {
 	Archive string
 	// ListItem downloads one item when the link stands for a list.
 	ListItem ListItem
+	// Live is a stream that goes on until the user stops it, and StillLive leaves it
+	// alone once it has ended.
+	Live, StillLive bool
 }
 
 // BuildCommand turns a request into the exact argument slice for yt-dlp. The
@@ -110,6 +120,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--output-na-placeholder", "NA",
 		"--progress-template", "download:"+progressMarker+"%(progress.status)s\t%(progress.downloaded_bytes)s\t%(progress.total_bytes)s\t%(progress.total_bytes_estimate)s\t%(progress.speed)s\t%(progress.eta)s",
 		"--progress-template", "postprocess:"+postProcessMarker+"%(progress.status)s\t%(progress.postprocessor)s",
+		"--print", "before_dl:"+nameMarker+nameField,
 		"--print", "after_move:"+fileMarker+"%(filepath)j",
 		"-P", request.OutputDir,
 		"-o", outputTemplate(request),
@@ -117,6 +128,11 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		// An ID of more than 45 characters takes the room of the title.
 		"--parse-metadata", "%(id.45&long|)s %(title)s:^long "+shortName(titleField, leastTitle),
 	)
+	if request.Live {
+		// What ffmpeg still has in memory is lost when it is stopped. And yt-dlp tells it
+		// to be quiet, so nobody would learn that it has lost the connection.
+		args = append(args, "--downloader-args", "ffmpeg_o:-flush_packets 1 -loglevel warning")
+	}
 	if sectionDownload {
 		// The chapters are those of the whole item, at times a clip does not have.
 		args = append(args, "--download-sections", request.Section.Selector(), "--no-embed-chapters")
@@ -130,6 +146,10 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		}
 		args = append(args, "--parse-metadata", "id-"+request.itemID()+":^id-(?P<"+field+">.+)$")
 	}
+	var filters []string
+	if request.StillLive {
+		filters = append(filters, "is_live")
+	}
 	switch {
 	case request.Playlist:
 		if len(request.Items) > 0 {
@@ -142,13 +162,21 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 			"--parse-metadata", "%(playlist_title|)s:^"+shortName(listField, mostTitle),
 			"--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortName(listField, leastTitle),
 			"--parse-metadata", numberRule,
-			"--print", "before_dl:"+itemMarker+"%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title})j",
+			"--print", "before_dl:"+itemMarker+itemFields,
 		)
+		if request.Mode == domain.MediaModeVideo || request.Mode == domain.MediaModeAudio {
+			// A stream that is live has no end, and the rest of the list would wait for it.
+			filters = append(filters, "!is_live")
+			args = append(args, "--print", "pre_process:"+seenMarker+itemFields)
+		}
 	case request.ListItem.ID != "" && !request.anonymous():
 		id := strings.NewReplacer("&", `\&`, "'", `\'`).Replace(request.ListItem.ID)
-		args = append(args, "--match-filters", "id = '"+id+"'")
+		filters = append(filters, "id = '"+id+"'")
 	case request.ListItem.Position > 0:
 		args = append(args, "--playlist-items", strconv.Itoa(request.ListItem.Position))
+	}
+	if len(filters) > 0 {
+		args = append(args, "--match-filters", strings.Join(filters, " & "))
 	}
 
 	switch request.Mode {
@@ -171,9 +199,10 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		}
 		args = append(args, subtitleArgs...)
 	case domain.MediaModeCover:
+		// ffmpeg cannot open an AVIF the way yt-dlp asks it to. Finder can.
 		args = append(args, "--skip-download", "--ignore-no-formats-error", "--write-thumbnail",
 			"--print", "after_video:"+coverMarker+coverPath)
-		args = append(args, imageArgs("png>png/jpg")...)
+		args = append(args, imageArgs("png>png/webp>jpg/gif>jpg")...)
 	default:
 		return nil, fmt.Errorf("unsupported media mode %q", request.Mode)
 	}
@@ -183,6 +212,12 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 	}
 	return append(args, request.URL), nil
 }
+
+// nameField is the name of the file that is about to be downloaded.
+const nameField = "%(filename)j"
+
+// itemFields is what parseItem reads.
+const itemFields = "%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title,is_live})j"
 
 // anonymous reports whether the item has no page of its own that yt-dlp knows. Its
 // title and ID are then the last part of the address.
@@ -287,7 +322,13 @@ func shortName(field string, units int) string {
 // that has its name. yt-dlp adds the language and always fetches the whole track,
 // so the section is spelled out here.
 func outputTemplate(request DownloadRequest) string {
-	name := "%(" + titleField + "|Untitled)s [%(id)s]"
+	name := "%(" + titleField + "|Untitled)s"
+	if request.Live {
+		// yt-dlp puts the time into the title, and leaves out the seconds. A second
+		// recording must not be taken for the first.
+		name += "%(epoch>_%S|)s"
+	}
+	name += " [%(id)s]"
 	switch request.Mode {
 	case domain.MediaModeVideo:
 		name += " [" + videoChoice(request) + "]"
@@ -414,7 +455,7 @@ func buildVideoArgs(request DownloadRequest) ([]string, error) {
 	}
 
 	args := append(linesArgs(),
-		"-f", presetVideoSelector(container, request.MaxHeight, request.Playlist),
+		"-f", presetVideoSelector(container, request.MaxHeight, request.Language, request.Playlist),
 		"--merge-output-format", name,
 		// The merge option alone does nothing for an already combined stream.
 		"--remux-video", name,
@@ -464,7 +505,7 @@ func buildAudioArgs(request DownloadRequest) ([]string, error) {
 	if format == "" {
 		format = domain.AudioFormatSource
 	}
-	selector := presetAudioSelector(format)
+	selector := presetAudioSelector(format, request.Language)
 	if request.AudioFormatID != "" {
 		selector = request.AudioFormatID
 	}

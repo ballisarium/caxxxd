@@ -85,7 +85,7 @@ func (t streamTable) row(format ytdlp.Format) string {
 
 	cells := []string{ui.Truncate(format.ID, 8)}
 	if !t.hideKind {
-		cells = append(cells, string(format.Kind))
+		cells = append(cells, kindLabel(format.Kind))
 	}
 	picture := 0
 	if !t.hideKind {
@@ -145,6 +145,13 @@ func fpsLabel(format ytdlp.Format) string {
 		return "—"
 	}
 	return strconv.FormatFloat(format.FPS, 'f', 0, 64)
+}
+
+func kindLabel(kind ytdlp.FormatKind) string {
+	if kind == ytdlp.FormatKindMuxed {
+		return "both"
+	}
+	return string(kind)
 }
 
 func codecLabel(format ytdlp.Format) string {

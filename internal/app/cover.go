@@ -23,6 +23,14 @@ func isPicture(path string) bool {
 		return false
 	}
 	defer file.Close()
+	// AVIF, which Go cannot read, names itself in the first bytes: a size, then this.
+	start := make([]byte, 12)
+	if _, err := io.ReadFull(file, start); err == nil && bytes.HasPrefix(start[4:], []byte("ftypavi")) {
+		return true
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
 	picture, _, err := image.DecodeConfig(file)
 	return err == nil && picture.Width > 0 && picture.Height > 0
 }

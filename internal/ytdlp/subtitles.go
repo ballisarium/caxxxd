@@ -256,6 +256,9 @@ func parseSRT(ctx context.Context, payload string, styled bool) ([]subtitleCue, 
 		// Players show a cue that ends before it starts, so its text counts too.
 		text, current = position, subtitleCue{start: start, end: max(start, end)}
 	}
+	if blank(payload) {
+		return nil, ErrNoSpeech
+	}
 	if text < 0 {
 		return nil, errors.New("subtitle file has no valid timing line")
 	}

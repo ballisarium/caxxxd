@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,8 +32,9 @@ var errNotDelivered = errors.New("no completed file was found")
 
 // runDownload turns the selection into a real file, or into an explanation.
 func (a *App) runDownload(ctx context.Context) (stage, error) {
-	a.logs = nil
+	a.logs, a.notes, a.begun = nil, nil, nil
 	a.failure = Failure{}
+	a.kept, a.untagged = false, ""
 	if a.unread {
 		if next, ready, err := a.readQueued(ctx); !ready {
 			return next, err
@@ -46,21 +48,26 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	}
 
 	request := a.request()
-	replace := a.replace
-	a.replace = false
-	if path, ok := ytdlp.FinishedFile(request); ok && !replace {
+	// Every recording is one of its own, also of the same stream.
+	path, there := ytdlp.FinishedFile(request)
+	there = there && !a.recording()
+	replace := there && path == a.replace
+	if there && !replace {
 		return a.endThere(ctx, path)
 	}
 
-	a.completedPath, a.others, a.covers, a.litter, a.notes = "", nil, nil, nil, nil
+	a.completedPath, a.others, a.covers, a.litter = "", nil, nil, nil
 	if !request.Playlist {
 		a.playlist = playlistRun{}
+	}
+	if stopped := a.compareVideos(ctx, request); stopped {
+		return a.endStopped(ctx)
 	}
 	space, err := a.openWorkspace(&request, replace)
 	if err != nil {
 		return a.endFailed(ctx, errors.Join(&outputDirError{err: err}, space.close(false)))
 	}
-	if request.Mode == domain.MediaModeAudio && request.Playlist && a.playlist.complete(a.entries()) {
+	if request.Playlist && request.Mode != domain.MediaModeCover && a.playlist.complete(a.entries()) {
 		// There is nothing to ask the site for.
 		if err := space.close(false); err != nil {
 			a.carry("A temporary file was left behind", err.Error())
@@ -93,12 +100,31 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	}
 	a.console.Heading(a.info.Title, note)
 	began := time.Now()
-	result, err := a.stream(ctx, args)
+	result, err := a.stream(ctx, args, began)
 	a.removeLeftovers(began)
-	if result == outcomeCancelled && a.recording() && ctx.Err() == nil {
-		result, err = a.keepRecording(ctx, request, began)
-	} else if result == outcomeDone {
+	switch {
+	case a.recording() && (result == outcomeCancelled || ctx.Err() != nil):
+		result, err = a.keepRecording(ctx, request, true)
+	case a.recording() && result == outcomeFailed:
+		if kept, _ := a.keepRecording(ctx, request, false); kept == outcomeDone {
+			result, err = kept, nil
+			a.recordOn(ctx, request)
+		}
+	case result == outcomeDone:
+		if !a.info.Playlist {
+			a.begun = nil
+		}
+		a.settleUnfinished(began)
 		result, err = a.finish(ctx, request, replace, space)
+		if result == outcomeDone && a.recording() && a.lost {
+			a.recordOn(ctx, request)
+		}
+	default:
+		a.settleUnfinished(began)
+		if a.mode == domain.MediaModeCover && len(a.covers) > 0 {
+			// The pictures that have come are complete.
+			err = errors.Join(err, a.finishCovers(space.private))
+		}
 	}
 	if closeErr := space.close(result == outcomeDone); closeErr != nil {
 		a.carry("A temporary file was left behind", closeErr.Error())
@@ -114,8 +140,49 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	case outcomeFailed:
 		return a.endFailed(ctx, err)
 	default:
+		a.replace = ""
 		return a.endDone(ctx)
 	}
+}
+
+// compareVideos finds the videos of a list that are there already. yt-dlp has to open
+// an item before it can say what its file would be called, so it is asked about those
+// that may be there, and only about them. It does not open them again after that.
+func (a *App) compareVideos(ctx context.Context, request ytdlp.DownloadRequest) (stopped bool) {
+	a.compared = nil
+	positions := ytdlp.ItemsToCompare(request, a.entries())
+	if len(positions) == 0 || a.info.Nested {
+		return false
+	}
+	args, err := ytdlp.CompareCommand(request, positions)
+	if err != nil {
+		return false
+	}
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	spinner := a.console.Spinner("Looking at what is there already")
+	defer spinner.Stop()
+	events, err := a.options.Downloader.Start(runCtx, args)
+	if err != nil {
+		// The download itself will say what is wrong.
+		return false
+	}
+	a.compared = map[int]string{}
+	position := 0
+	for event := range events {
+		if event.Done || event.Log != "" {
+			continue
+		}
+		switch event.Parsed.Kind {
+		case ytdlp.EventItem:
+			position = event.Parsed.Item.Position
+		case ytdlp.EventName:
+			if path, ok := ytdlp.ComparedFile(request, event.Parsed.FilePath); ok && position > 0 {
+				a.compared[position] = path
+			}
+		}
+	}
+	return runCtx.Err() != nil
 }
 
 // prepareCapture gets a fresh address for a stream found in the browser.
@@ -145,8 +212,23 @@ type workspace struct {
 	private string
 	// archive lists the items yt-dlp must not load again.
 	archive string
-	// aside is where the file that is being replaced waits, and original its name.
-	aside, original string
+	// aside is where the files that are being replaced wait, by their own names.
+	aside map[string]string
+}
+
+// setAside takes a file out of the way, because yt-dlp would take it for the result. It
+// comes back when nothing replaces it, and keeps a name its owner can find if caxxxd
+// does not live to do that.
+func (w *workspace) setAside(path string) error {
+	kept, err := moveWithoutReplacing(path, withNote(path, "old"))
+	if err != nil {
+		return err
+	}
+	if w.aside == nil {
+		w.aside = map[string]string{}
+	}
+	w.aside[path] = kept
+	return nil
 }
 
 // openWorkspace creates the destination and what the run needs in it. The folder
@@ -158,6 +240,11 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 		return space, err
 	}
 	sweep(a.outputDir)
+	for _, path := range ytdlp.HalfMade(*request, a.entries()) {
+		if err := space.setAside(path); err != nil {
+			return space, err
+		}
+	}
 	switch {
 	case a.mode == domain.MediaModeSubtitles || a.mode == domain.MediaModeCover:
 		a.playlist = playlistRun{}
@@ -168,7 +255,11 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 		}
 		space.private, request.OutputDir = folder, folder
 	case request.Playlist:
-		lines := a.playlist.begin(a.entries(), a.info.Nested, a.choiceKey(), ytdlp.FinishedItems(*request, a.entries()))
+		found := ytdlp.FinishedItems(*request, a.entries())
+		if len(found) == 0 {
+			found = a.compared
+		}
+		lines := a.playlist.begin(a.entries(), a.info.Nested, a.choiceKey(), found)
 		if len(lines) == 0 {
 			return space, nil
 		}
@@ -180,17 +271,7 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 		_, err = file.WriteString(strings.Join(lines, "\n") + "\n")
 		return space, errors.Join(err, file.Close())
 	case replace:
-		path, ok := ytdlp.FinishedFile(*request)
-		if !ok {
-			return space, nil
-		}
-		// yt-dlp would take it for the result. It comes back when nothing replaces it,
-		// and keeps a name its owner can find if caxxxd does not live to do that.
-		aside, err := moveWithoutReplacing(path, withNote(path, "old"))
-		if err != nil {
-			return space, err
-		}
-		space.aside, space.original = aside, path
+		return space, space.setAside(a.replace)
 	}
 	return space, nil
 }
@@ -210,11 +291,11 @@ func (w *workspace) close(delivered bool) error {
 	if w.archive != "" {
 		errs = append(errs, os.Remove(w.archive))
 	}
-	if w.aside != "" {
-		if delivered {
-			errs = append(errs, os.Remove(w.aside))
+	for path, aside := range w.aside {
+		if delivered || fileDelivered(path) {
+			errs = append(errs, os.Remove(aside))
 		} else {
-			_, err := moveWithoutReplacing(w.aside, w.original)
+			_, err := moveWithoutReplacing(aside, path)
 			errs = append(errs, err)
 		}
 	}
@@ -250,6 +331,9 @@ func (a *App) finish(ctx context.Context, request ytdlp.DownloadRequest, replace
 	}
 	if a.info.Playlist && !a.playlist.empty() || fileDelivered(a.completedPath) {
 		return outcomeDone, nil
+	}
+	if a.info.Playlist && a.playlist.onlyLive() {
+		return outcomeFailed, explain(Failure{Category: FailureChoice, NextStep: liveInList})
 	}
 	return outcomeFailed, errNotDelivered
 }
@@ -333,7 +417,7 @@ func (s steps) broken() (notes []string, harmless bool) {
 // and the ffmpeg it spawned — instead of only this program. The signal stays
 // caught until the group is gone, which takes a few seconds at most: a second
 // Ctrl+C in between would leave it running on its own.
-func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
+func (a *App) stream(ctx context.Context, args []string, began time.Time) (outcome, error) {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 
@@ -342,6 +426,7 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 		return outcomeFailed, &startError{err: err}
 	}
 
+	a.lost = false
 	progress := a.console.Progress()
 	defer progress.Stop()
 
@@ -359,7 +444,11 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 		work      = steps{}
 	)
 
-	for event := range events {
+	for event := range untilStopped(runCtx, events, func() {
+		// yt-dlp needs a moment to end, and the numbers on screen say it goes on.
+		progress.Show(ui.Sample{Detail: "Stopping"})
+		show = func(ui.Sample) {}
+	}) {
 		switch {
 		case event.Done:
 			progress.Stop()
@@ -367,6 +456,7 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 
 		case event.Log != "":
 			a.appendLog(event.Log)
+			a.lost = a.lost || event.Lost
 			if a.info.Playlist {
 				a.playlist.hear(event.Log)
 			}
@@ -398,6 +488,12 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				a.playlist.next(event.Parsed.Item)
 				show(ui.Sample{Detail: "starting"})
 
+			case ytdlp.EventName:
+				a.fileBegun(event.Parsed, began)
+
+			case ytdlp.EventLive:
+				a.playlist.live(event.Parsed.Item)
+
 			case ytdlp.EventCover:
 				a.coverArrived(event.Parsed.FilePath)
 
@@ -405,6 +501,7 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				if a.info.Playlist {
 					notes, harmless := work.broken()
 					if harmless {
+						a.fileFinished()
 						a.playlist.saved(event.Parsed.FilePath)
 						a.noteOnce(notes...)
 					}
@@ -420,6 +517,24 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	progress.Stop()
 	err = errors.New("yt-dlp stopped without reporting its exit status")
 	return outcomeFailed, err
+}
+
+// untilStopped hands on the events, and says once that the run is being stopped.
+func untilStopped(ctx context.Context, events <-chan ytdlp.RunEvent, stopping func()) iter.Seq[ytdlp.RunEvent] {
+	return func(yield func(ytdlp.RunEvent) bool) {
+		stopped := ctx.Done()
+		for {
+			select {
+			case <-stopped:
+				stopped = nil
+				stopping()
+			case event, open := <-events:
+				if !open || !yield(event) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func (a *App) finishingLabel() string {
@@ -566,10 +681,9 @@ func phaseLabel(phase string, partsDone int) string {
 
 // savePreferences remembers the choices the user just confirmed.
 func (a *App) savePreferences() {
-	preferences := a.currentPreferences()
-	if err := a.options.ConfigStore.Save(preferences); err != nil {
+	if err := a.options.ConfigStore.Update(a.rememberChoices); err != nil {
 		a.carryHint("Preferences could not be saved for next time.")
 		return
 	}
-	a.preferences = preferences
+	a.rememberChoices(&a.preferences)
 }

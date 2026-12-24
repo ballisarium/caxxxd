@@ -12,6 +12,9 @@ const maxTimecodeSeconds = int64(1<<63 - 1)
 
 var rangeDashes = strings.NewReplacer("–", "-", "—", "-", "−", "-")
 
+// IsTimeRange reports whether the text is meant as both ends and not as one time.
+func IsTimeRange(input string) bool { return strings.Contains(rangeDashes.Replace(input), "-") }
+
 // TimeRange is one download interval in whole seconds. yt-dlp and
 // ffmpeg may resolve the actual cut to keyframes, but the requested bounds are
 // kept exact for validation and command construction.

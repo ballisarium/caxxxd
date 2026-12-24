@@ -3,6 +3,8 @@ package app_test
 import (
 	"strings"
 	"testing"
+
+	"github.com/ballisarium/caxxxd/internal/app"
 )
 
 func TestEveryStepGetsItsOwnScreen(t *testing.T) {
@@ -71,17 +73,19 @@ func TestARefusedFolderIsExplainedOnTheScreenThatFollows(t *testing.T) {
 		pick("MKV"),
 		pick("Change download folder"),
 		text("somewhere/relative"),
+		answer{kind: answerText, err: app.ErrBack},
 		pick("Quit"),
 	)).onATerminal().run()
 
 	session.requireScripted()
 
-	last := session.screens()[len(session.screens())-1]
+	// The folder is asked for again, with what was typed.
+	last := session.screens()[len(session.screens())-2]
 	if !strings.Contains(last, "not a folder caxxxd can use") {
 		t.Fatalf("the refusal never reached the screen that asks again:\n%s", last)
 	}
-	if !strings.Contains(last, "Ready to download") {
-		t.Fatalf("the refusal was not shown with the review it returns to:\n%s", last)
+	if prefills := session.prompter.prefills; prefills[len(prefills)-1] != "somewhere/relative" {
+		t.Fatalf("the field did not give back what was typed: %v", prefills)
 	}
 }
 

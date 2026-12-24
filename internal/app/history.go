@@ -203,20 +203,17 @@ func historyEntryDetail(entry config.HistoryEntry, available bool) string {
 func (a *App) repeatHistoryEntry(entry config.HistoryEntry) {
 	a.resetForNextDownload()
 
-	a.outputDir = filepath.Dir(entry.Path)
-	a.preferences.OutputDir = a.outputDir
+	a.outputDir, a.borrowedFolder = filepath.Dir(entry.Path), true
 	switch entry.Mode {
 	case domain.MediaModeVideo:
 		a.mode = domain.MediaModeVideo
 		if entry.VideoContainer != "" {
 			a.container = entry.VideoContainer
-			a.preferences.VideoContainer = entry.VideoContainer
 		}
 	case domain.MediaModeAudio:
 		a.mode = domain.MediaModeAudio
 		if entry.AudioFormat != "" {
 			a.audioFormat = entry.AudioFormat
-			a.preferences.AudioFormat = entry.AudioFormat
 		}
 	case domain.MediaModeSubtitles:
 		a.mode = domain.MediaModeSubtitles

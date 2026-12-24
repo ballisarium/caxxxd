@@ -228,6 +228,7 @@ func (a *App) enqueue() error {
 	for _, link := range a.batch {
 		other := item
 		other.url, other.info, other.unread = link, ytdlp.MediaInfo{}, true
+		other.capture, other.captureID = nil, 0
 		items = append(items, other)
 	}
 	for _, item := range items {
@@ -295,6 +296,7 @@ func (a *App) askQueue() (stage, error) {
 		} else {
 			a.console.Hint("No queued downloads.")
 			a.console.Hint("Add items from the review screen.")
+			a.console.Blank()
 		}
 		itemStart := len(choices)
 		for index, item := range a.queue {
@@ -325,7 +327,7 @@ func (a *App) askQueue() (stage, error) {
 		item := a.queue[itemIndex]
 		a.screen(stageQueue)
 		a.console.PanelFields("Queued item", queueFields(item, a.options.Home))
-		action, err := a.prompt.Choose("What about it?", []Choice{
+		action, err := a.prompt.Choose("What should happen to it?", []Choice{
 			{Label: "Remove from queue", Detail: "discard this reviewed selection"},
 			backChoice,
 		}, 1)
@@ -475,7 +477,11 @@ func (a *App) reportQueue(ctx context.Context) (stage, error) {
 		}
 		first := len(choices)
 		for index, result := range a.results {
-			choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", index+1, result.label), Detail: result.detail})
+			detail := result.detail
+			if result.state != resultFailed {
+				detail += " · show in Finder"
+			}
+			choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", index+1, result.label), Detail: detail})
 		}
 		next, picked, err := a.whatNow(ctx, choices)
 		if err != nil || picked < 0 {

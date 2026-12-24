@@ -96,3 +96,30 @@ func TestFinishedItemsOfAListAreFound(t *testing.T) {
 		t.Fatalf("a video of any size was taken for the wanted one: %v", found)
 	}
 }
+
+func TestAHalfMadeFileIsNotTakenForTheResult(t *testing.T) {
+	folder := t.TempDir()
+	for _, name := range []string{"A song [ID_1-x] [MP3].webm", "A song [ID_1-x] [MP3].mp3"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("media"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := ytdlp.DownloadRequest{ID: "ID_1-x", Title: "A song", OutputDir: folder, Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}
+	if path, ok := ytdlp.FinishedFile(request); ok {
+		t.Fatalf("%q was still being made out of the file next to it", path)
+	}
+	if half := ytdlp.HalfMade(request, nil); len(half) != 1 || filepath.Ext(half[0]) != ".mp3" {
+		t.Fatalf("HalfMade() = %q", half)
+	}
+	if err := os.Remove(filepath.Join(folder, "A song [ID_1-x] [MP3].webm")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ytdlp.FinishedFile(request); !ok {
+		t.Fatal("the finished file was not recognised")
+	}
+	// Some sites give the same ID to different items.
+	request.Title = "Another one"
+	if path, ok := ytdlp.FinishedFile(request); ok {
+		t.Fatalf("%q was taken for another item with the same ID", path)
+	}
+}

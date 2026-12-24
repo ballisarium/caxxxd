@@ -143,6 +143,9 @@ func NormalizeFormats(raw []RawFormat) []Format {
 	return result
 }
 
+// LanguageName is the language of the sound in words.
+func (f Format) LanguageName() string { return languageName(f.Language) }
+
 // whole is a number of things, of which there cannot be a part or less than none.
 func whole(number float64) int { return int(max(0, number)) }
 

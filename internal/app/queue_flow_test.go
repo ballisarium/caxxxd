@@ -36,18 +36,18 @@ func TestStoppingAClipHoldsTheQueue(t *testing.T) {
 	}
 	replies := append([]answer{pick("Media URL"), text("https://media.example.test/first")}, clip...)
 	replies = append(append(replies, pick("Media URL"), text("https://media.example.test/second")), clip...)
-	replies = append(replies, pick("Queue"), pick("Start queue"), pick("Download"), pick("Quit"))
+	replies = append(replies, pick("Queue"), pick("Start queue"), pick("‹ Back"), pick("Quit"), pick("Quit and lose them"))
 	s := newSession(t, script(replies...), func(o *app.Options) { o.Trimmer = &interruptedTrimmer{} })
 	s.prompter.autoSource = false
 	s.run()
 
 	s.requireScripted()
-	s.requireDrawn("Clipping cancelled", "Download complete")
-	if s.downloader.runs != 2 {
-		t.Fatalf("yt-dlp ran %d times, want the stopped item and its repeat only", s.downloader.runs)
+	s.requireDrawn("Clipping cancelled")
+	if s.downloader.runs != 1 {
+		t.Fatalf("yt-dlp ran %d times, want the stopped item only", s.downloader.runs)
 	}
-	if menu := s.prompter.menuFor("What now?"); !slices.Contains(menu, "Continue queue") {
-		t.Fatalf("the rest of the queue was not offered: %v", menu)
+	if menu := s.prompter.menuFor("Download queue"); !slices.Contains(menu, "1 · Example Video") || !slices.Contains(menu, "2 · Example Video") {
+		t.Fatalf("the stopped item and the rest do not both wait: %v", menu)
 	}
 }
 

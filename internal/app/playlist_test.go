@@ -327,3 +327,19 @@ func TestSomeItemsOfAListCanBeChosen(t *testing.T) {
 		t.Fatalf("--playlist-items = %q, want the one that was left", got)
 	}
 }
+
+func TestAListDoesNotWaitForALiveStream(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := playlistSession(t, downloader, pick("Show what is missing"))
+	downloader.setScript(
+		itemEvent(1, "One", false), completedEvent(filepath.Join(s.outputDir, "Example EP", "One.mp3")),
+		ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventLive, Item: ytdlp.Item{Index: 2, Position: 2, ID: "2", Live: true}}},
+		itemEvent(3, "Three", false), completedEvent(filepath.Join(s.outputDir, "Example EP", "Three.mp3")),
+		doneEvent(nil),
+	)
+	s.run()
+
+	if details := s.prompter.detailsFor("What is missing"); !slices.Equal(details, []string{"", "live right now, open it by itself"}) {
+		t.Fatalf("reasons: %q", details)
+	}
+}

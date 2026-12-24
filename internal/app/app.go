@@ -145,15 +145,32 @@ type App struct {
 	// others are the files that were saved with it, such as further languages.
 	others []string
 	// refused is what was typed into a field and could not be used.
-	refused string
+	refused refusal
+	// borrowedFolder says that the folder is that of an old download.
+	borrowedFolder bool
+	// asked is the question of the last field.
+	asked string
+	// failedURL is a link that did not open. It is not offered as an answer, but can be
+	// asked for again.
+	failedURL string
+	// begun are the files yt-dlp has announced and not finished. kept says that some of
+	// what it downloaded can be used the next time, and untagged is a file that is
+	// complete but for its tags and cover.
+	begun    []begunFile
+	kept     bool
+	untagged string
+	// lost means that the last recording ended because the stream could not be reached.
+	lost bool
 	// covers are the pictures the last run saved as files.
 	covers []string
 	// litter is what came in place of a picture and is of no use to anyone.
 	litter []string
-	// notes are what went wrong without spoiling the result, and replace says that
-	// a file that is there already may go.
+	// compared are the videos of a list that are there already, by their place in it.
+	compared map[int]string
+	// notes are what went wrong without spoiling the result, and replace is a file
+	// that is there already and may go.
 	notes         []string
-	replace       bool
+	replace       string
 	playlist      playlistRun
 	initialURL    string
 	capture       browser.Capture
@@ -247,6 +264,9 @@ func withDefaults(options Options) Options {
 	}
 	if options.Remuxer == nil {
 		options.Remuxer = ytdlp.Trimmer{Binary: "ffmpeg"}
+	}
+	if options.Reconnect == nil {
+		options.Reconnect = reconnectWaits
 	}
 	if options.TranscriptConverter == nil {
 		options.TranscriptConverter = ytdlp.TranscriptConverter{}
@@ -409,7 +429,7 @@ func (a *App) loadPreferences() {
 	a.preferences = loaded
 	if _, err := ytdlp.CookieArgs(loaded.CookieBrowser); err != nil {
 		a.preferences.CookieBrowser = ""
-		a.carry("Browser cookies disabled", "The saved browser is unsupported. Run caxxxd --cookies to choose one.")
+		a.carry("Browser cookies disabled", "The saved browser is unsupported. Choose one under Browser cookies.")
 	}
 	a.options.Client.CookieBrowser = a.preferences.CookieBrowser
 	a.outputDir = loaded.OutputDir
@@ -530,6 +550,9 @@ func (a *App) request() ytdlp.DownloadRequest {
 		URL:           a.url,
 		ID:            a.info.ID,
 		Site:          a.info.Platform,
+		Title:         a.info.Title,
+		Language:      ytdlp.BestLanguage(a.info.Formats),
+		Live:          a.recording(),
 		Mode:          a.mode,
 		OutputDir:     a.outputDir,
 		Section:       a.options.Section,
@@ -539,6 +562,9 @@ func (a *App) request() ytdlp.DownloadRequest {
 	}
 	if a.capture != nil {
 		request.CookieBrowser = ""
+	}
+	if a.mode == domain.MediaModeCover {
+		request.Section = nil
 	}
 
 	switch a.mode {
@@ -569,10 +595,12 @@ func (a *App) request() ytdlp.DownloadRequest {
 	return request
 }
 
-// currentPreferences is what the next run should start from.
-func (a *App) currentPreferences() config.Config {
-	preferences := a.preferences
-	preferences.OutputDir = a.outputDir
+// rememberChoices notes what the next run should start from. It touches only what was
+// decided here.
+func (a *App) rememberChoices(preferences *config.Config) {
+	if a.outputDir != a.preferences.OutputDir {
+		preferences.OutputDir = a.outputDir
+	}
 	switch a.mode {
 	case domain.MediaModeVideo:
 		preferences.LastMode = a.mode
@@ -589,7 +617,6 @@ func (a *App) currentPreferences() config.Config {
 	case domain.MediaModeSubtitles:
 		preferences.Subtitles = a.subtitleFormat
 	}
-	return preferences
 }
 
 // clearManualSelection forgets an exact pick so a preset choice is never mixed
@@ -613,14 +640,17 @@ func (a *App) resetForNextDownload() {
 	}
 	a.mode = ""
 	a.repeated = false
+	if a.borrowedFolder {
+		a.outputDir, a.borrowedFolder = a.preferences.OutputDir, false
+	}
 	a.restoreChoices()
 	a.subtitles, a.items = nil, nil
 	a.logs = nil
 	a.failure = Failure{}
 	a.completedPath = ""
 	a.others, a.covers, a.notes = nil, nil, nil
-	a.refused = ""
-	a.replace = false
+	a.refused = refusal{}
+	a.replace = ""
 	a.playlist = playlistRun{}
 	a.queueRunning = false
 	a.clearResults()

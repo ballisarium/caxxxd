@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 )
@@ -16,22 +15,23 @@ import (
 // unfinishedMark is what yt-dlp adds to the name of a file until it is complete.
 const unfinishedMark = ".part"
 
-// UnfinishedFiles are what a run that began at a certain time has left of the item.
-// Picture and sound can be files of their own.
-func UnfinishedFiles(request DownloadRequest, began time.Time) []string {
-	entries, err := os.ReadDir(request.OutputDir)
-	if err != nil {
+// UnfinishedFiles are what is left of the file yt-dlp was about to download under that
+// name. Picture and sound can be files of their own.
+func UnfinishedFiles(name string) []string {
+	folder, base := filepath.Split(name)
+	entries, err := os.ReadDir(folder)
+	if err != nil || base == "" {
 		return nil
 	}
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	var files []string
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), unfinishedMark) || !strings.Contains(entry.Name(), "["+request.itemID()+"]") {
+		part, unfinished := strings.CutSuffix(entry.Name(), unfinishedMark)
+		if !unfinished || withoutStream(strings.TrimSuffix(part, filepath.Ext(part))) != stem {
 			continue
 		}
-		// The clock of a disk can be a little behind.
-		file, err := entry.Info()
-		if err == nil && file.Mode().IsRegular() && file.Size() > 0 && file.ModTime().After(began.Add(-2*time.Second)) {
-			files = append(files, filepath.Join(request.OutputDir, entry.Name()))
+		if file, err := entry.Info(); err == nil && file.Mode().IsRegular() && file.Size() > 0 {
+			files = append(files, filepath.Join(folder, entry.Name()))
 		}
 	}
 	return files
@@ -51,34 +51,68 @@ func withoutStream(name string) string {
 func RecordedNames(request DownloadRequest, unfinished string) []string {
 	name := strings.TrimSuffix(unfinished, unfinishedMark)
 	name = withoutStream(strings.TrimSuffix(name, filepath.Ext(name)))
-	extensions := []string{".mkv"}
-	if request.Mode == domain.MediaModeAudio {
-		extensions = []string{".m4a", ".mka"}
-	} else if container, err := containerName(request.Container); err == nil {
-		extensions = slices.Compact([]string{"." + container, ".mkv"})
+	first, last := "m4a", ".mka"
+	switch {
+	case request.Mode != domain.MediaModeAudio:
+		last = ".mkv"
+		container, err := containerName(request.Container)
+		if first = container; err != nil {
+			first = "mkv"
+		}
+	case request.AudioFormat != "" && request.AudioFormat != domain.AudioFormatSource:
+		first = string(request.AudioFormat)
 	}
-	names := make([]string, len(extensions))
-	for index, extension := range extensions {
-		names[index] = name + extension
+	var names []string
+	for _, extension := range slices.Compact([]string{"." + first, last}) {
+		names = append(names, name+extension)
 	}
 	return names
 }
 
+// encoders make the sound of a recording into what the name of a file says, with the
+// settings an ordinary download has.
+var encoders = map[string][]string{
+	".mp3":  {"-c:a", "libmp3lame", "-q:a", "0"},
+	".opus": {"-c:a", "libopus", "-b:a", "160k"},
+	".flac": {"-c:a", "flac"},
+	".wav":  {"-c:a", "pcm_s16le"},
+}
+
 // Remux puts the picture and the sound of the files into another one as they are. A
 // recording that was cut off has no end, and this gives it one. A sound file gets the
-// sound alone.
-func (t Trimmer) Remux(ctx context.Context, files []string, destination string) error {
+// sound alone, encoded where it cannot hold it as it is.
+func (t Trimmer) Remux(ctx context.Context, files []string, destination, title string) error {
+	extension := filepath.Ext(destination)
 	args := []string{"-y", "-hide_banner", "-loglevel", "error"}
 	var streams []string
 	for index, file := range files {
 		args = append(args, "-i", file)
-		if !soundFiles[strings.TrimPrefix(filepath.Ext(destination), ".")] {
+		if !soundFiles[strings.TrimPrefix(extension, ".")] {
 			streams = append(streams, "-map", fmt.Sprintf("%d:v:0?", index))
 		}
 		streams = append(streams, "-map", fmt.Sprintf("%d:a:0?", index))
 	}
 	args = append(args, streams...)
-	args = append(args, "-c", "copy", destination)
+	args = append(args, "-metadata", "title="+title)
+
+	ways := [][]string{{"-c", "copy"}, encoders[extension]}
+	if extension == ".wav" {
+		// It takes any sound under its name, and few players open the result.
+		ways = ways[1:]
+	}
+	var failed error
+	for _, way := range ways {
+		if way == nil {
+			continue
+		}
+		if failed = t.record(ctx, append(slices.Clone(args), append(way, destination)...), destination); failed == nil || ctx.Err() != nil {
+			return failed
+		}
+	}
+	return failed
+}
+
+func (t Trimmer) record(ctx context.Context, args []string, destination string) error {
 	output, err := runFFmpeg(ctx, t.Binary, nil, nil, args)
 	if err != nil {
 		if detail := sanitize(string(output)); detail != "" {

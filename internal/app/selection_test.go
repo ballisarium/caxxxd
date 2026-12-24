@@ -32,7 +32,7 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			container: "MP4",
 			want: []string{
 				"-f",
-				"(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=360]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?360])+ba",
+				"(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=360]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=360])+ba",
 				"--merge-output-format", "mp4",
 			},
 		},
@@ -673,6 +673,7 @@ func TestARelativeDownloadFolderIsRefused(t *testing.T) {
 		pick("MKV"),
 		pick("Change download folder"),
 		text("somewhere/relative"),
+		answer{kind: answerText, err: app.ErrBack},
 		pick("Download"),
 		pick("Quit"),
 	)).run()

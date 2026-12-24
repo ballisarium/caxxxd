@@ -358,7 +358,7 @@ func TestEveryFailureCategoryOffersANextStep(t *testing.T) {
 		nextStep string
 	}{
 		{"ERROR: Unsupported URL: x", "Page not supported", "the link of the media itself"},
-		{"ERROR: Private video", "This item is private", "caxxxd --cookies"},
+		{"ERROR: Private video", "This item is private", "choose your signed-in browser under"},
 		{
 			message:  "ERROR: Unable to download webpage: connection refused",
 			category: "Network or site error",
@@ -398,3 +398,49 @@ func (f *flakyRunner) Output(context.Context, string, ...string) ([]byte, error)
 	}
 	return f.payload, nil
 }
+
+// guardedRunner gives an item only to someone who is signed in.
+type guardedRunner struct {
+	stubRunner
+	links []string
+}
+
+func (r *guardedRunner) Output(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	r.links = append(r.links, args[len(args)-1])
+	if argumentAfter(args, "--cookies-from-browser") == "" {
+		return nil, errors.New("ERROR: [Site] abc: This video is only available for registered users")
+	}
+	return r.stubRunner.Output(ctx, binary, args...)
+}
+
+func TestALinkThatNeedsASessionIsOpenedWithOne(t *testing.T) {
+	runner := &guardedRunner{stubRunner: stubRunner{payload: fixture(t, "video.json")}}
+	s := newSession(t, script(text(link), pick("Browser cookies"), pick("Firefox"), pick("Video"), pick("Best available"), pick("MKV"), pick("Quit")),
+		func(o *app.Options) { o.Client.Runner = runner }).run()
+
+	s.requireScripted()
+	if s.err != nil || len(runner.links) < 2 || runner.links[1] != link {
+		t.Fatalf("Run() = %v, asked for %v, want the same link opened with the session", s.err, runner.links)
+	}
+}
+
+func TestALinkThatFailedInPassingIsAskedForOnceMore(t *testing.T) {
+	calls := 0
+	s := newSession(t, script(text(link), pick("Try again"), pick("Video"), pick("Best available"), pick("MKV"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner = runnerFunc(func() ([]byte, error) {
+			if calls++; calls == 1 {
+				return nil, errors.New("ERROR: [Site] abc: HTTP Error 503: Service Unavailable")
+			}
+			return fixture(t, "video.json"), nil
+		})
+	}).run()
+
+	s.requireScripted()
+	if calls < 2 {
+		t.Fatalf("the link was asked for %d times", calls)
+	}
+}
+
+type runnerFunc func() ([]byte, error)
+
+func (f runnerFunc) Output(context.Context, string, ...string) ([]byte, error) { return f() }

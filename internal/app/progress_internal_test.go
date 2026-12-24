@@ -183,7 +183,7 @@ func TestStreamRowDescribesEveryKindOfStream(t *testing.T) {
 				ID: "18", Kind: ytdlp.FormatKindMuxed, Extension: "mp4",
 				Width: 640, Height: 360, VideoCodec: "avc1.42001E", AudioCodec: "mp4a.40.2",
 			},
-			want: []string{"18", "muxed", "avc1+mp4a", "?"},
+			want: []string{"18", "both", "avc1+mp4a", "?"},
 		},
 		{
 			name: "a stream with no width reported",

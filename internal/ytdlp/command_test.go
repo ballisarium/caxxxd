@@ -288,7 +288,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "1080p mkv",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMKV, MaxHeight: 1080},
-			selector:  "(bv*[aspect_ratio<1][width<=1080]/bv*[height<=?1080])+ba/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=1080]/b[vcodec!~=?'^none'][height<=?1080])",
+			selector:  "(bv*[aspect_ratio<1][width<=1080]/bv*[height<=1080])+ba/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=1080]/b[vcodec!~=?'^none'][height<=1080])/bv*[height<=?1080]+ba/b[vcodec!~=?'^none'][height<=?1080]",
 			container: "mkv",
 		},
 		{
@@ -300,7 +300,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "720p mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4, MaxHeight: 720},
-			selector:  "(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720])+ba/(b[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^(none|vp0?8)'][height<=?720])",
+			selector:  "(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=720])+ba/(b[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^(none|vp0?8)'][height<=720])/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?720]+ba/b[vcodec!~=?'^(none|vp0?8)'][height<=?720]",
 			container: "mp4",
 		},
 		{
@@ -312,7 +312,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "720p compatible mp4",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerMP4H264, MaxHeight: 720},
-			selector:  "(bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720])",
+			selector:  "(bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720])+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/(b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][aspect_ratio<1][width<=720]/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=720])/bv*[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/b[vcodec~='^(avc|[hx]264)'][acodec~='^(none|aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)'][height<=?720]",
 			container: "mp4",
 		},
 		{
@@ -324,7 +324,7 @@ func TestBuildVideoSelectors(t *testing.T) {
 		{
 			name:      "1440p webm",
 			request:   ytdlp.DownloadRequest{Container: domain.VideoContainerWebM, MaxHeight: 1440},
-			selector:  "(bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440])+ba[acodec~='^(opus|vorbis)']/(b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440])/(b[ext=webm][vcodec!~=?'^none'][aspect_ratio<1][width<=1440]/b[ext=webm][vcodec!~=?'^none'][height<=?1440])",
+			selector:  "(bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440])+ba[acodec~='^(opus|vorbis)']/(b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][aspect_ratio<1][width<=1440]/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=1440])/(b[ext=webm][vcodec!~=?'^none'][aspect_ratio<1][width<=1440]/b[ext=webm][vcodec!~=?'^none'][height<=1440])/bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440]+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=?1440]/b[ext=webm][vcodec!~=?'^none'][height<=?1440]",
 			container: "webm",
 		},
 	}
@@ -697,7 +697,29 @@ func TestAPlaylistItemWithNothingSmallEnoughIsStillSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertContainsSequence(t, args, "-f", "(bv*[aspect_ratio<1][width<=720]/bv*[height<=?720])+ba"+
-		"/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^none'][height<=?720])"+
+	assertContainsSequence(t, args, "-f", "(bv*[aspect_ratio<1][width<=720]/bv*[height<=720])+ba"+
+		"/(b[vcodec!~=?'^none'][aspect_ratio<1][width<=720]/b[vcodec!~=?'^none'][height<=720])"+
+		"/bv*[height<=?720]+ba/b[vcodec!~=?'^none'][height<=?720]"+
 		"/wv*+ba/w[vcodec!~=?'^none']")
+}
+
+func TestALiveStreamIsWrittenAsItArrives(t *testing.T) {
+	request := ytdlp.DownloadRequest{URL: "https://a.test/live", ID: "abc", OutputDir: t.TempDir(), Mode: domain.MediaModeVideo,
+		Container: domain.VideoContainerMKV, Live: true}
+	args, err := ytdlp.BuildCommand(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContainsSequence(t, args, "--downloader-args", "ffmpeg_o:-flush_packets 1 -loglevel warning")
+	if name := args[slices.Index(args, "-o")+1]; !strings.Contains(name, "%(epoch>_%S|)s") {
+		t.Fatalf("two recordings of one minute would share the name %q", name)
+	}
+	if strings.Contains(strings.Join(args, " "), "--match-filters") {
+		t.Fatalf("a recording has a condition: %q", args)
+	}
+	request.StillLive = true
+	if args, err = ytdlp.BuildCommand(request); err != nil {
+		t.Fatal(err)
+	}
+	assertContainsSequence(t, args, "--match-filters", "is_live")
 }
