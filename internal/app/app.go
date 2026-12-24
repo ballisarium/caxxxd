@@ -57,17 +57,23 @@ type TranscriptConverter interface {
 // Options carries the flow's dependencies. Anything left zero-valued is filled
 // in with the real implementation, so tests inject only what they care about.
 type Options struct {
-	OpenBrowser         func(context.Context, string) (browser.Capture, error)
-	ConnectBrowser      func(context.Context, string, int) (browser.Capture, error)
-	ConfigureCookies    bool
-	InitialURL          string
-	Section             *domain.TimeRange
-	Version             string
-	Checker             deps.Checker
-	Client              ytdlp.Client
-	Downloader          Downloader
-	Trimmer             Trimmer
-	Remuxer             Remuxer
+	OpenBrowser func(context.Context, string) (browser.Capture, error)
+	// CaptureBrowser is the name of the browser OpenBrowser starts.
+	CaptureBrowser func() string
+	// CookieBrowsers are the browsers on this Mac whose session can be used.
+	CookieBrowsers   func() []ytdlp.CookieBrowser
+	ConnectBrowser   func(context.Context, string, int) (browser.Capture, error)
+	ConfigureCookies bool
+	InitialURL       string
+	Section          *domain.TimeRange
+	Version          string
+	Checker          deps.Checker
+	Client           ytdlp.Client
+	Downloader       Downloader
+	Trimmer          Trimmer
+	Remuxer          Remuxer
+	// Reconnect are the pauses before each attempt to go on with a recording.
+	Reconnect           []time.Duration
 	TranscriptConverter TranscriptConverter
 	ConfigStore         config.Store
 	RevealFile          func(string) error
@@ -213,6 +219,12 @@ func New(options Options) *App {
 }
 
 func withDefaults(options Options) Options {
+	if options.CaptureBrowser == nil {
+		options.CaptureBrowser = browser.Name
+	}
+	if options.CookieBrowsers == nil {
+		options.CookieBrowsers = ytdlp.CookieBrowsers
+	}
 	if options.OpenBrowser == nil {
 		options.OpenBrowser = browser.Launcher{}.Start
 	}

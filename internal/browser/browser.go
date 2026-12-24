@@ -106,10 +106,10 @@ func (l Launcher) Start(ctx context.Context, pageURL string) (capture Capture, s
 	}
 	binary := l.Binary
 	if binary == "" {
-		binary = findBrowser()
+		_, binary = findBrowser()
 	}
 	if binary == "" {
-		return nil, errors.New("install Google Chrome, Chromium, or Microsoft Edge to use browser capture")
+		return nil, errors.New("install Google Chrome, Chromium, Microsoft Edge, or Helium to use browser capture")
 	}
 	s, err := l.newSession(false)
 	if err != nil {
@@ -238,22 +238,29 @@ func (s *Session) openPage(ctx context.Context, pageURL string) error {
 	}
 }
 
-func findBrowser() string {
+// Name is what the browser is called that Start would open, or nothing without one.
+func Name() string {
+	name, _ := findBrowser()
+	return name
+}
+
+// findBrowser returns the name of a browser that can be watched, and its program.
+func findBrowser() (name, path string) {
 	userHome, _ := os.UserHomeDir()
 	for _, base := range []string{"/Applications", filepath.Join(userHome, "Applications")} {
-		for _, name := range []string{"Google Chrome", "Chromium", "Microsoft Edge"} {
+		for _, name := range []string{"Google Chrome", "Chromium", "Microsoft Edge", "Helium"} {
 			path := filepath.Join(base, name+".app", "Contents", "MacOS", name)
 			if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				return path
+				return name, path
 			}
 		}
 	}
 	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "microsoft-edge"} {
 		if path, err := exec.LookPath(name); err == nil {
-			return path
+			return name, path
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func (s *Session) Err() error {

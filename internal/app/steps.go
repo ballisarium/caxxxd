@@ -199,10 +199,6 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 // askLink takes a URL and turns it into media the rest of the flow can talk
 // about. It is also where a failed lookup comes back to.
 func (a *App) askLink(ctx context.Context) (stage, error) {
-	browser := a.preferences.CookieBrowser
-	if browser == "" {
-		browser = "off"
-	}
 	if link := a.initialURL; link != "" {
 		// It came with the command, so there is nothing left to ask.
 		a.initialURL = ""
@@ -213,7 +209,7 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 	// link again.
 	typed, err := a.prompt.Text(
 		"Paste a media URL",
-		"One item, a playlist, or several links · Browser cookies: "+browser,
+		"One item, a playlist, or several links · Browser cookies: "+a.cookieBrowser(),
 		a.typedLinks(),
 	)
 	if errors.Is(err, ErrBack) {

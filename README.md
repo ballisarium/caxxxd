@@ -92,12 +92,13 @@ item instead. a video link that also names a playlist downloads that video alone
 
 some sites keep full tracks for subscribers and give everyone else a short
 preview. caxxxd says so and marks those files `preview` in their names. if you
-are a subscriber, choose your signed-in browser with `caxxxd --cookies`.
+are a subscriber, choose your signed-in browser under **Browser cookies**.
 
 ### capture media from a web page · beta
 
-requires Google Chrome, Chromium, or Microsoft Edge in `/Applications`,
-`~/Applications`, or on `PATH`. no browser is installed automatically.
+requires Google Chrome, Chromium, Microsoft Edge, or Helium in `/Applications` or
+`~/Applications`; the first three are also found on `PATH`. the menu names the one it
+will open. no browser is installed automatically.
 
 1. choose **Web page · beta**, enter the page address, and choose a browser.
 2. play the media in the capture tab; sign in there if needed.
@@ -129,7 +130,7 @@ discovery follows the approach of [cat-catch](https://github.com/xifangczy/cat-c
 implemented independently in Go using Chromium's DevTools Protocol;
 cat-catch source code is not bundled.
 
-**Separate browser** uses a disposable Chrome, Chromium, or Edge profile.
+**Separate browser** uses a disposable profile.
 **My running Chrome** connects to the existing Chrome profile and opens a new
 capture tab. first enable remote debugging in
 `chrome://inspect/#remote-debugging`, then allow Chrome's connection dialog.
@@ -232,11 +233,16 @@ choose **Browser cookies** in the opening menu, or start there:
 caxxxd --cookies
 ```
 
-choose the local browser where you are signed in. the choice is remembered;
-select **Off** to disable it. cookies are off by default.
+choose the local browser where you are signed in. the list shows the browsers in
+`/Applications` and `~/Applications` that caxxxd can work with: Safari, Google Chrome,
+Firefox, Brave Browser, Microsoft Edge, Chromium, Opera, Vivaldi, Helium, Arc, Dia,
+Comet, Zen, LibreWolf, Waterfox, and Floorp. the choice is remembered; select **Off**
+to disable it. cookies are off by default.
 
 yt-dlp reads cookies for each lookup and download. caxxxd saves only the browser
-name, never a cookie export. macOS may ask for browser-data or Keychain access.
+name, never a cookie export. macOS may ask for browser-data or Keychain access; for a
+browser built on Chromium it asks for the key that browser keeps its cookies under,
+such as `Helium Storage Key`.
 global yt-dlp configuration is ignored to keep this flow predictable.
 
 if caxxxd reports **Browser cookies unavailable** for a browser you use, macOS

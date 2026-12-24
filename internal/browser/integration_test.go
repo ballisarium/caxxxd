@@ -205,7 +205,8 @@ func TestLiveConnectedChromeFollowsPopupsAndStaysOpen(t *testing.T) {
 	}))
 	defer server.Close()
 	profile := filepath.Join(work, "existing-profile")
-	cmd := exec.Command(findBrowser(), "--headless=new", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir="+profile, server.URL+"/unrelated")
+	_, binary := findBrowser()
+	cmd := exec.Command(binary, "--headless=new", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir="+profile, server.URL+"/unrelated")
 	process.ConfigureGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal("could not start local fixture browser")

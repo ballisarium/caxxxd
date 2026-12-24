@@ -31,6 +31,11 @@ type ExecOutputRunner struct{}
 // Output implements OutputRunner.
 func (ExecOutputRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	removeTool, err := lendKey(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer removeTool()
 	process.ConfigureGroup(cmd)
 	finished := make(chan struct{})
 	cmd.Cancel = func() error {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/app"
+	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
 type cookieRunner struct {
@@ -18,7 +19,7 @@ func (r *cookieRunner) Output(ctx context.Context, binary string, args ...string
 }
 
 func TestRememberedCookiesReachTheWholeWorkflow(t *testing.T) {
-	configured := newSession(t, script(pick("firefox")), func(o *app.Options) {
+	configured := newSession(t, script(pick("Firefox")), func(o *app.Options) {
 		o.ConfigureCookies = true
 	}).run()
 	runner := &cookieRunner{stubRunner: stubRunner{payload: fixture(t, "video.json")}}
@@ -33,8 +34,29 @@ func TestRememberedCookiesReachTheWholeWorkflow(t *testing.T) {
 	session.requireArgs("--cookies-from-browser", "firefox")
 }
 
+func TestBrowsersAreOfferedUnderTheirOwnNames(t *testing.T) {
+	configured := newSession(t, script(pick("Helium")), func(o *app.Options) {
+		o.ConfigureCookies = true
+	}).run()
+	stored, err := configured.store.Load()
+	if configured.err != nil || err != nil || stored.CookieBrowser != "helium" {
+		t.Fatalf("Run() = %v, Load() = %v, stored browser %q", configured.err, err, stored.CookieBrowser)
+	}
+
+	// The application is gone, but the choice is still in force and stays visible.
+	second := newSession(t, script(pick("Helium")), func(o *app.Options) {
+		o.ConfigureCookies = true
+		o.ConfigStore = configured.store
+		o.CookieBrowsers = func() []ytdlp.CookieBrowser { return nil }
+	}).run()
+	second.requireScripted()
+	if second.err != nil {
+		t.Fatal(second.err)
+	}
+}
+
 func TestCookiePreferenceCanBeEnabledAndDisabled(t *testing.T) {
-	first := newSession(t, script(pick("firefox")), func(o *app.Options) {
+	first := newSession(t, script(pick("Firefox")), func(o *app.Options) {
 		o.ConfigureCookies = true
 	}).run()
 	if first.err != nil {
@@ -58,7 +80,7 @@ func TestCookiePreferenceCanBeEnabledAndDisabled(t *testing.T) {
 }
 
 func TestCancelingCookieConfigurationPreservesTheCurrentBrowser(t *testing.T) {
-	first := newSession(t, script(pick("firefox")), func(o *app.Options) {
+	first := newSession(t, script(pick("Firefox")), func(o *app.Options) {
 		o.ConfigureCookies = true
 	}).run()
 	second := newSession(t, script(answer{kind: answerChoice, err: app.ErrBack}), func(o *app.Options) {
@@ -74,7 +96,7 @@ func TestCancelingCookieConfigurationPreservesTheCurrentBrowser(t *testing.T) {
 
 func TestTheOpeningMenuRemembersItsSettings(t *testing.T) {
 	folder := t.TempDir()
-	prompter := script(pick("Browser cookies"), pick("firefox"), pick("Download folder"), text(folder), pick("Quit"))
+	prompter := script(pick("Browser cookies"), pick("Firefox"), pick("Download folder"), text(folder), pick("Quit"))
 	prompter.autoSource = false
 	session := newSession(t, prompter).run()
 

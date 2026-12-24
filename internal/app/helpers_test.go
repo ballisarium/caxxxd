@@ -400,6 +400,10 @@ func newSession(t *testing.T, prompter *scriptPrompter, mutate ...func(*app.Opti
 		Home:        "/Users/test",
 		Console:     console,
 		Prompter:    prompter,
+		CookieBrowsers: func() []ytdlp.CookieBrowser {
+			return []ytdlp.CookieBrowser{{ID: "firefox", Name: "Firefox"}, {ID: "helium", Name: "Helium"}}
+		},
+		CaptureBrowser: func() string { return "Helium" },
 	}
 	for _, apply := range mutate {
 		apply(&options)

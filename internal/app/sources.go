@@ -20,17 +20,13 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 	if len(a.queue) > 0 {
 		queued = fmt.Sprintf("%d waiting", len(a.queue))
 	}
-	cookies := a.preferences.CookieBrowser
-	if cookies == "" {
-		cookies = "off"
-	}
 	choices := []Choice{
 		{Label: "Media URL", Detail: "a supported site or a direct media link"},
 		{Label: "Web page · beta", Detail: "find media playing in a browser"},
 		{Label: "Queue", Detail: queued},
 		{Label: "Download history", Detail: "open or reveal completed files"},
 		{Label: "Download folder", Detail: collapseHome(a.outputDir, a.options.Home), Apart: true},
-		{Label: "Browser cookies", Detail: cookies},
+		{Label: "Browser cookies", Detail: a.cookieBrowser()},
 		{Label: "Supported sources", Detail: "where caxxxd can download from"},
 		quitChoice,
 	}
@@ -128,8 +124,12 @@ func (a *App) askCaptureBrowser(page string) (func(context.Context, string) (bro
 		// A screen of its own: the page above it is answered already.
 		a.screen(stageBrowserPage)
 		a.console.Hint(ui.Truncate(page, a.console.Width()-4))
-		mode, err := a.prompt.Choose("Capture browser", []Choice{
-			{Label: "Separate browser", Detail: "Chrome, Chromium, or Edge · sign in there if needed"},
+		separate := "install Google Chrome, Chromium, Microsoft Edge, or Helium first"
+		if name := a.options.CaptureBrowser(); name != "" {
+			separate = name + " · sign in there if needed"
+		}
+		mode, err := a.prompt.Choose("Which browser should play it?", []Choice{
+			{Label: "Separate browser", Detail: separate},
 			{Label: "My running Chrome", Detail: "existing profile · requires remote debugging"},
 			{Label: "Chrome debugging port", Detail: "connect to a browser you started with a debug port"},
 			backChoice,
