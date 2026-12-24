@@ -141,6 +141,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		args = append(args,
 			"--parse-metadata", "%(playlist_title|)s:^"+shortName(listField, mostTitle),
 			"--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortName(listField, leastTitle),
+			"--parse-metadata", numberRule,
 			"--print", "before_dl:"+itemMarker+"%(.{playlist_autonumber,playlist_index,n_entries,playlist_title,format_id,id,extractor_key,title})j",
 		)
 	case request.ListItem.ID != "" && !request.anonymous():
@@ -232,6 +233,7 @@ const (
 	listField    = "caxxxd_list"
 	linesField   = "caxxxd_lines"
 	previewField = "caxxxd_preview"
+	numberField  = "caxxxd_number"
 )
 
 // Some sites use a whole description as the title, and macOS allows a name 255
@@ -300,14 +302,22 @@ func outputTemplate(request DownloadRequest) string {
 	}
 	name += request.sectionMark()
 	if request.Playlist {
-		// The items are not numbered: a list that has changed since would give
-		// them other names, and download them again. What is in the brackets sets
-		// lists with one title apart, and the brackets keep a list called ".."
-		// from leading out of the destination.
+		// The place in the list is no part of the name: a list that has changed
+		// since would give the items other names, and download them again. The
+		// number a track has on its album stays. What is in the brackets sets lists
+		// with one title apart, and the brackets keep a list called ".." from
+		// leading out of the destination.
+		if request.Mode == domain.MediaModeAudio {
+			name = "%(" + numberField + "&{} |)s" + name
+		}
 		name = "%(" + listField + "|Playlist)s [%(playlist_id|list)s]/" + name
 	}
 	return name + ".%(ext)s"
 }
+
+// numberRule takes the number a track has on its album, when the list is that album.
+// Of an album on several discs a number alone says little.
+const numberRule = `%(album|)s|%(playlist_title|)s|%(disc_number|)s|%(track_number&{\:02d}|)s:^(.+)\|(?:Album - )?\1\|\|(?P<` + numberField + `>\d+)$`
 
 func videoChoice(request DownloadRequest) string {
 	if manualVideo(request) {

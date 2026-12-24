@@ -84,6 +84,13 @@ func TestFinishedItemsOfAListAreFound(t *testing.T) {
 	if line := ytdlp.ArchiveLine(items[0].Site, items[0].ID); line != "soundcloud 1" {
 		t.Fatalf("yt-dlp would not know the item as %q", line)
 	}
+	numbered := filepath.Join(list, "02 Two [2] [audio].opus")
+	if err := os.WriteFile(numbered, []byte("media"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if found := ytdlp.FinishedItems(request, items); len(found) != 2 || found[2] != numbered {
+		t.Fatalf("found %v, want the numbered track of the album as well", found)
+	}
 	request.Mode = domain.MediaModeVideo
 	if found := ytdlp.FinishedItems(request, items); len(found) != 0 {
 		t.Fatalf("a video of any size was taken for the wanted one: %v", found)

@@ -198,7 +198,7 @@ func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 	}
 	// The brackets are there whatever the title is, so a list called ".." cannot
 	// lead out of the destination.
-	assertContainsSequence(t, args, "-o", "%(caxxxd_list|Playlist)s [%(playlist_id|list)s]/"+itemName+" [audio%(caxxxd_preview& preview|)s].%(ext)s")
+	assertContainsSequence(t, args, "-o", "%(caxxxd_list|Playlist)s [%(playlist_id|list)s]/%(caxxxd_number&{} |)s"+itemName+" [audio%(caxxxd_preview& preview|)s].%(ext)s")
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_title|)s:^"+shortTitle("caxxxd_list", "49"))
 	assertContainsSequence(t, args, "--parse-metadata", "%(playlist_id.45&long|)s %(playlist_title|)s:^long "+shortTitle("caxxxd_list", "9"))
 	assertContainsSequence(t, args, "--parse-metadata", `video:%(format_id)s:(?P<caxxxd_preview>_preview)(?:-[0-9]+)?$`)

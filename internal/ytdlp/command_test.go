@@ -143,6 +143,39 @@ func TestATitleIsMadeFitForAFileName(t *testing.T) {
 	}
 }
 
+func TestTheTracksOfAnAlbumAreNumbered(t *testing.T) {
+	const number = "%(caxxxd_number&{} |)s"
+	build := func(mode domain.MediaMode, playlist bool) (args []string, name string) {
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: "https://example.test/album", OutputDir: "/tmp/out", Mode: mode, Playlist: playlist, Container: domain.VideoContainerMKV,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return args, args[slices.Index(args, "-o")+1]
+	}
+
+	args, name := build(domain.MediaModeAudio, true)
+	if !strings.Contains(name, "]/"+number+"%(caxxxd_title") {
+		t.Fatalf("a track is saved as %q, want its number first", name)
+	}
+	// Python's pattern has Go's meaning but for the reference back to the album.
+	rule := args[slices.IndexFunc(args, func(arg string) bool { return strings.Contains(arg, "<caxxxd_number>") })]
+	for _, wanted := range []string{"%(album|)s|%(playlist_title|)s|%(disc_number|)s|%(track_number&{\\:02d}|)s:", `\1`} {
+		if !strings.Contains(rule, wanted) {
+			t.Errorf("the number is taken by %q, want %q in it", rule, wanted)
+		}
+	}
+	for _, other := range []struct {
+		mode     domain.MediaMode
+		playlist bool
+	}{{domain.MediaModeAudio, false}, {domain.MediaModeVideo, true}} {
+		if _, name := build(other.mode, other.playlist); strings.Contains(name, number) {
+			t.Errorf("%s, a list %t: saved as %q, want no number", other.mode, other.playlist, name)
+		}
+	}
+}
+
 func TestALongFormatHasAShortNameOfItsOwn(t *testing.T) {
 	long := strings.Repeat("x", 100)
 	named := regexp.MustCompile(` \[format [0-9a-f]{12} audio\]\.%\(ext\)s$`)
