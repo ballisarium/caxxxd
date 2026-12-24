@@ -156,6 +156,7 @@ type queuedDownload struct {
 	items          []int
 	cover          domain.CoverUse
 	outputDir      string
+	borrowed       bool
 	section        *domain.TimeRange
 	captureID      int
 	capture        *managedCapture
@@ -185,6 +186,7 @@ func (a *App) selection() (queuedDownload, error) {
 		items:          a.items,
 		cover:          a.cover,
 		outputDir:      a.outputDir,
+		borrowed:       a.borrowedFolder,
 		section:        cloneTimeRange(a.options.Section),
 		captureID:      captureID,
 		capture:        capture,
@@ -209,6 +211,7 @@ func (a *App) enqueueCurrent() (stage, error) {
 	a.captureID = 0
 	a.mode = ""
 	a.repeated = false
+	a.returnFolder()
 	a.restoreChoices()
 	a.subtitles, a.items = nil, nil
 	a.clearManualSelection()
@@ -248,6 +251,7 @@ func (q queuedDownload) same(other queuedDownload) bool {
 	}
 	q.info, other.info = ytdlp.MediaInfo{}, ytdlp.MediaInfo{}
 	q.unread, other.unread = false, false
+	q.borrowed, other.borrowed = false, false
 	return reflect.DeepEqual(q, other)
 }
 
@@ -276,9 +280,13 @@ func (a *App) currentQueueSource() stage {
 
 // askQueue lets the user start reviewed items, inspect an item's settings, or
 // remove that item. Queue entries are only downloaded after Start is chosen.
-func (a *App) askQueue() (stage, error) {
+func (a *App) askQueue(ctx context.Context) (stage, error) {
 	firstPass := true
 	for {
+		if len(a.queue) == 0 && len(a.results) > 0 {
+			// What was still waiting has been taken out.
+			return a.reportQueue(ctx)
+		}
 		if !firstPass {
 			a.screen(stageQueue)
 		}
@@ -287,6 +295,10 @@ func (a *App) askQueue() (stage, error) {
 		choices := make([]Choice, 0, len(a.queue)+2)
 		startIndex := -1
 		if len(a.queue) > 0 {
+			if soFar := a.resultCounts(); len(soFar) > 0 {
+				a.console.Hint("So far: " + strings.Join(soFar, " · "))
+				a.console.Blank()
+			}
 			startIndex = len(choices)
 			choices = append(choices, Choice{
 				Label:  "Start queue",
@@ -313,7 +325,6 @@ func (a *App) askQueue() (stage, error) {
 			return stageQueue, err
 		}
 		if picked == startIndex && startIndex >= 0 {
-			a.clearResults()
 			return a.startNextQueued()
 		}
 		if picked == backIndex {
@@ -374,7 +385,7 @@ func (a *App) startNextQueued() (stage, error) {
 	a.subtitles, a.subtitleFormat = item.subtitles, item.subtitleFormat
 	a.items = item.items
 	a.cover = item.cover
-	a.outputDir = item.outputDir
+	a.outputDir, a.borrowedFolder = item.outputDir, item.borrowed
 	a.options.Section = cloneTimeRange(item.section)
 	a.captureID = item.captureID
 	a.captureConfig = ""
@@ -409,6 +420,9 @@ type queueResult struct {
 	// failure and item are kept for what was not saved, or not all of it.
 	failure Failure
 	item    queuedDownload
+	// later means that the same can work another time, and signIn that it may with the
+	// session of a browser.
+	later, signIn bool
 }
 
 func (r queueResult) unfinished() bool { return r.state == resultPartial || r.state == resultFailed }
@@ -419,16 +433,49 @@ func (a *App) inBatch() bool {
 	return a.queueRunning && len(a.queue)+len(a.results) > 0
 }
 
-// nextInQueue notes a result and goes on.
-func (a *App) nextInQueue(ctx context.Context, result queueResult) (stage, error) {
+// noteResult keeps what became of the current download for the end of the queue.
+func (a *App) noteResult(result queueResult) error {
 	if result.unfinished() {
 		item, err := a.selection()
 		if err != nil {
-			return stageQueue, err
+			return err
 		}
 		result.item = item
 	}
 	a.results = append(a.results, result)
+	return nil
+}
+
+// resultCounts says how the downloads of the queue have ended so far.
+func (a *App) resultCounts() (counts []string) {
+	for _, line := range resultLabels {
+		if count := a.countResults(line.state); count > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", count, lowerFirst(line.label)))
+		}
+	}
+	return counts
+}
+
+func (a *App) countResults(state resultState) (count int) {
+	for _, result := range a.results {
+		if result.state == state {
+			count++
+		}
+	}
+	return count
+}
+
+// resultLabels are in the order they are shown in.
+var resultLabels = []struct {
+	state resultState
+	label string
+}{{resultSaved, "Saved"}, {resultThere, "Already there"}, {resultPartial, "Saved in part"}, {resultFailed, "Not saved"}}
+
+// nextInQueue notes a result and goes on.
+func (a *App) nextInQueue(ctx context.Context, result queueResult) (stage, error) {
+	if err := a.noteResult(result); err != nil {
+		return stageQueue, err
+	}
 	if len(a.queue) > 0 {
 		if result.state == resultFailed {
 			a.carryHint("Not saved: " + result.label + " · " + result.detail)
@@ -446,46 +493,46 @@ func (a *App) reportQueue(ctx context.Context) (stage, error) {
 	if err := a.closeCapture(); err != nil {
 		a.carry("Browser cleanup failed", err.Error())
 	}
-	counts := map[resultState]int{}
-	for _, result := range a.results {
-		counts[result.state]++
-	}
 	var fields []ui.Field
-	for _, line := range []struct {
-		state resultState
-		label string
-	}{{resultSaved, "Saved"}, {resultThere, "Already there"}, {resultPartial, "Saved in part"}, {resultFailed, "Not saved"}} {
-		if count := counts[line.state]; count > 0 {
+	for _, line := range resultLabels {
+		if count := a.countResults(line.state); count > 0 {
 			fields = append(fields, ui.Field{Label: line.label, Value: counted(count, "download")})
 		}
 	}
-	unfinished := counts[resultPartial] + counts[resultFailed]
+	draw := func() { a.console.SuccessFields("Queue finished", fields) }
+	var choices []Choice
+	again, session := -1, -1
+	if unfinished := a.countResults(resultPartial) + a.countResults(resultFailed); unfinished > 0 {
+		draw = func() { a.console.AlertFields("Queue finished", fields) }
+		again = len(choices)
+		choices = append(choices, Choice{Label: "Try the unfinished ones again", Detail: counted(unfinished, "download"), Acts: true})
+	}
+	if slices.ContainsFunc(a.results, func(result queueResult) bool { return result.signIn }) {
+		way := withSession("unfinished ones", stageDownload)
+		session = len(choices)
+		choices = append(choices, Choice{Label: way.label, Detail: way.detail})
+	}
+	first := len(choices)
+	for index, result := range a.results {
+		detail := result.detail
+		if result.state != resultFailed {
+			detail += " · show in Finder"
+		}
+		choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", index+1, result.label), Detail: detail})
+	}
 
 	for {
-		a.screen(stageDownload)
-		draw := a.console.SuccessFields
-		if unfinished > 0 {
-			draw = a.console.AlertFields
-		}
-		draw("Queue finished", fields)
-
-		var choices []Choice
-		again := -1
-		if unfinished > 0 {
-			again = 0
-			choices = append(choices, Choice{Label: "Try the unfinished ones again", Detail: counted(unfinished, "download"), Acts: true})
-		}
-		first := len(choices)
-		for index, result := range a.results {
-			detail := result.detail
-			if result.state != resultFailed {
-				detail += " · show in Finder"
-			}
-			choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", index+1, result.label), Detail: detail})
-		}
-		next, picked, err := a.whatNow(ctx, choices)
+		next, picked, err := a.whatNow(ctx, draw, choices)
 		if err != nil || picked < 0 {
 			return next, err
+		}
+		if picked == session {
+			if chosen, err := a.askSession(); err != nil {
+				return stageQueue, err
+			} else if !chosen {
+				continue
+			}
+			picked = again
 		}
 		if picked == again {
 			for _, result := range a.results {
@@ -524,6 +571,29 @@ func (a *App) showResult(result queueResult) error {
 		return nil
 	}
 	return err
+}
+
+// leaveResults is the end of a finished queue. What can still be saved waits in the queue
+// again, so that going on with something else does not lose it.
+func (a *App) leaveResults() {
+	if len(a.queue) > 0 {
+		// It is not finished, only interrupted.
+		return
+	}
+	for index, result := range a.results {
+		if result.later || result.signIn {
+			a.queue = append(a.queue, result.item)
+			a.results[index].item = queuedDownload{}
+		}
+	}
+	if count := len(a.queue); count > 0 {
+		verb := " is"
+		if count > 1 {
+			verb = "s are"
+		}
+		a.carryHint(fmt.Sprintf("%d unfinished download%s in the queue again.", count, verb))
+	}
+	a.clearResults()
 }
 
 // clearResults forgets a finished queue and lets go of the browsers it held.

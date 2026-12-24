@@ -17,22 +17,33 @@ import (
 func (a *App) endDone(ctx context.Context) (stage, error) {
 	a.recordHistory()
 	if a.inBatch() {
-		state, detail := resultSaved, "saved"
-		switch missing := a.playlist.missing(a.entries()); {
-		case !a.info.Playlist:
-		case len(missing) > 0:
-			state, detail = resultPartial, a.savedLabel()+" saved"
-		case len(a.playlist.files) == 0:
-			state, detail = resultThere, "already there"
+		result := queueResult{state: resultSaved, label: a.completedLabel(), detail: "saved", path: a.resultPath()}
+		if a.info.Playlist {
+			result = a.playlistResult()
 		}
-		detail = strings.Join(append([]string{detail}, a.notes...), " · ")
-		return a.nextInQueue(ctx, queueResult{state: state, label: a.completedLabel(), detail: detail, path: a.resultPath()})
+		result.detail = strings.Join(append([]string{result.detail}, a.notes...), " · ")
+		return a.nextInQueue(ctx, result)
 	}
 	a.queueRunning = false
 	if a.info.Playlist {
 		return a.reportPlaylist(ctx, false)
 	}
 	return a.reportSuccess(ctx)
+}
+
+// playlistResult is what became of a list, as one line of a queue.
+func (a *App) playlistResult() queueResult {
+	result := queueResult{state: resultSaved, label: a.completedLabel(), detail: "saved", path: a.resultPath()}
+	missing := a.playlist.missing(a.entries())
+	switch {
+	case len(missing) > 0 || a.playlist.stopped:
+		result.state, result.detail = resultPartial, a.savedLabel()+" saved"
+		result.later = a.playlist.stopped || slices.ContainsFunc(missing, func(item lost) bool { return item.passing })
+		result.signIn = slices.ContainsFunc(missing, func(item lost) bool { return item.signIn })
+	case len(a.playlist.files) == 0:
+		result.state, result.detail = resultThere, "already there"
+	}
+	return result
 }
 
 // endThere is a download that would only make a file that exists. yt-dlp would
@@ -132,9 +143,7 @@ func (a *App) requeue() (stage, error) {
 func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 	failure := a.explain(err)
 	if a.inBatch() && !failure.stopsQueue() {
-		return a.nextInQueue(ctx, queueResult{
-			state: resultFailed, label: (queuedDownload{url: a.url, unread: a.unread, info: a.info}).title(), detail: lowerFirst(string(failure.Category)), failure: failure,
-		})
+		return a.nextInQueue(ctx, a.failedResult(failure))
 	}
 
 	if count := len(a.entries()); a.info.Playlist && !a.info.Nested && count > 1 && a.playlist.empty() && len(a.covers) == 0 {
@@ -168,6 +177,15 @@ func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 		return a.requeue()
 	}
 	return next, err
+}
+
+// failedResult is a download without a file, as one line of a queue.
+func (a *App) failedResult(failure Failure) queueResult {
+	return queueResult{
+		state: resultFailed, label: (queuedDownload{url: a.url, unread: a.unread, info: a.info}).title(),
+		detail: lowerFirst(string(failure.Category)), failure: failure,
+		later: failure.passes() || failure.onThisMac(), signIn: failure.signInHelps() && a.capture == nil,
+	}
 }
 
 // fileFields say where the file is. The card shortens a folder from its front. A
@@ -213,13 +231,8 @@ func (a *App) reportSuccess(ctx context.Context) (stage, error) {
 	fields = append(fields, a.noteFields()...)
 
 	for {
-		// Redrawn on every pass so that revealing the file, which has something
-		// of its own to say, does not stack up under the menu.
-		a.screen(stageDownload)
-		a.console.SuccessFields("Download complete", fields)
-
 		const open, reveal = 0, 1
-		next, picked, err := a.whatNow(ctx, []Choice{
+		next, picked, err := a.whatNow(ctx, func() { a.console.SuccessFields("Download complete", fields) }, []Choice{
 			{Label: "Open file", Detail: "open with your default app", Acts: true},
 			{Label: "Reveal in Finder", Detail: "show the file in Finder", Acts: true},
 		})
@@ -237,9 +250,11 @@ func (a *App) reportSuccess(ctx context.Context) (stage, error) {
 // another goes on with something new.
 var another = Choice{Label: "Download another", Detail: "choose a new link or web page, or paste a link"}
 
-// whatNow asks what to do after a result. It handles the ways out that are the
-// same everywhere, and returns the index of any other choice, or -1.
-func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked int, err error) {
+// whatNow shows a result and asks what to do after it. It handles the ways out that are
+// the same everywhere, and returns the index of any other choice, or -1. The result is
+// drawn again on every pass, so that revealing a file, which has something of its own to
+// say, does not stack up under the menu.
+func (a *App) whatNow(ctx context.Context, draw func(), choices []Choice) (next stage, picked int, err error) {
 	own := len(choices)
 	choices = append(slices.Clip(choices), another)
 	more := -1
@@ -249,7 +264,15 @@ func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked
 	}
 	choices = append(choices, quitChoice)
 
-	picked, pasted, err := a.chooseOrPaste("What now?", choices, 0, false)
+	var pasted string
+	for {
+		a.screen(stageDownload)
+		draw()
+		if picked, pasted, err = a.chooseOrPaste("What now?", choices, 0, false); pasted == "" || HasLink(pasted) {
+			break
+		}
+		a.refuseText()
+	}
 	switch {
 	case errors.Is(err, ErrBack), err == nil && pasted == "" && picked == own:
 		a.resetForNextDownload()
@@ -263,6 +286,12 @@ func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked
 	case picked < own:
 		return stageDownload, picked, nil
 	case picked == more:
+		if a.info.Playlist && a.playlist.stopped {
+			// The rest of this list is part of what the queue has not saved.
+			if err := a.noteResult(a.playlistResult()); err != nil {
+				return stageQueue, -1, err
+			}
+		}
 		next, err = a.startNextQueued()
 		return next, -1, err
 	default:
@@ -285,7 +314,9 @@ func (a *App) openPasted(ctx context.Context, text string) (next stage, opened b
 		a.refuseText()
 		return stageSource, false, nil
 	}
-	a.resetForNextDownload()
+	if a.current != stageLink {
+		a.resetForNextDownload()
+	}
 	next, err = a.openText(ctx, text, stageSource)
 	return next, true, err
 }
@@ -330,6 +361,16 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 	case slices.ContainsFunc(missing, func(item lost) bool { return !item.live }):
 		rows = append(rows, again)
 	}
+	if a.capture == nil && slices.ContainsFunc(missing, func(item lost) bool { return item.signIn }) {
+		way := withSession("missing ones", stageDownload)
+		rows = append(rows, row{
+			Choice{Label: way.label, Detail: way.detail},
+			func() (stage, bool, error) {
+				chosen, err := a.askSession()
+				return stageDownload, chosen, err
+			},
+		})
+	}
 	if len(missing) > 0 {
 		rows = append(rows, row{
 			Choice{Label: "Show what is missing", Detail: counted(len(missing), "item")},
@@ -337,8 +378,7 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 		})
 	}
 
-	for {
-		a.screen(stageDownload)
+	draw := func() {
 		fields := append(a.playlistFields(len(missing)), a.noteFields()...)
 		switch {
 		case stopped:
@@ -352,12 +392,14 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 		default:
 			a.console.SuccessFields("Download complete", fields)
 		}
+	}
+	choices := make([]Choice, len(rows))
+	for index, row := range rows {
+		choices[index] = row.choice
+	}
 
-		choices := make([]Choice, len(rows))
-		for index, row := range rows {
-			choices[index] = row.choice
-		}
-		next, picked, err := a.whatNow(ctx, choices)
+	for {
+		next, picked, err := a.whatNow(ctx, draw, choices)
 		if err != nil || picked < 0 {
 			return next, err
 		}
@@ -463,13 +505,23 @@ func withSession(what string, next stage) recovery {
 	}
 }
 
+// askSession asks for the browser to sign in with, and reports whether there is an answer.
+func (a *App) askSession() (chosen bool, err error) {
+	a.screen(stageCookies)
+	return a.changeCookies()
+}
+
 // reportFailure explains what went wrong and offers the ways forward. The raw
 // output is kept behind a choice: it is the second question someone asks, not
 // the first. Another link can be pasted where nothing else would be lost with it.
 func (a *App) reportFailure(ctx context.Context, failure Failure, ways ...recovery) (stage, error) {
 	current := a.current
-	if current == stageDownload && len(a.queue) > 0 {
+	switch {
+	case current != stageDownload:
+	case len(a.queue) > 0:
 		ways = append(ways, recovery{label: "Skip item and view queue", detail: "keep the remaining selections", next: stageQueue})
+	case a.inBatch():
+		ways = append(ways, recovery{label: "Skip item", detail: "see what became of the others", next: stageQueue})
 	}
 	alone := a.capture == nil && len(a.batch) == 0 && !a.inBatch() && !a.unread
 	failure.Detail = ytdlp.SafeDiagnostic(failure.Detail)
@@ -531,8 +583,7 @@ func (a *App) reportFailure(ctx context.Context, failure Failure, ways ...recove
 			}
 		case picked < len(ways):
 			if ways[picked].signIn {
-				a.screen(stageCookies)
-				if chosen, err := a.changeCookies(); err != nil {
+				if chosen, err := a.askSession(); err != nil {
 					return back, err
 				} else if !chosen {
 					continue
@@ -541,7 +592,14 @@ func (a *App) reportFailure(ctx context.Context, failure Failure, ways ...recove
 			switch ways[picked].next {
 			case stageDownload:
 			case stageQueue:
-				// The skipped item is done with. The queue keeps the rest.
+				// The skipped item is done with. The queue keeps the rest, and names it at
+				// the end.
+				if err := a.noteResult(a.failedResult(failure)); err != nil {
+					return back, err
+				}
+				if len(a.queue) == 0 {
+					return a.reportQueue(ctx)
+				}
 				a.resetForNextDownload()
 			default:
 				a.queueRunning = false

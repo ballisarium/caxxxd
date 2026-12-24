@@ -185,10 +185,11 @@ links or captured streams, then choose **Queue** in the opening menu and
 **Start queue**. downloads run in order using each item's reviewed format,
 folder, and time range. you can inspect or remove waiting items. an item that
 fails does not hold up the others: at the end every item is listed with its file or
-the reason, and the unfinished ones can be tried again. a full disk stops the
-queue. cancelling a download holds the rest. the same link with the same settings is
-not added twice. the queue is held only in memory; caxxxd asks before it quits with
-items waiting. source addresses are not saved.
+the reason, and the unfinished ones can be tried again. what can still be saved goes
+back to the queue when you leave that screen. a full disk stops the queue. cancelling
+a download holds the rest. the same link with the same settings is not added twice.
+the queue is held only in memory; caxxxd asks before it quits with items waiting.
+source addresses are not saved.
 
 **Download history** lists the last 100 verified local outputs, newest first.
 open a file, show it in Finder, or repeat its format, resolution, and folder with

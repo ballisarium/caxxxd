@@ -117,3 +117,84 @@ func TestQuittingAsksBeforeTheQueueIsLost(t *testing.T) {
 	s.requireScripted()
 	s.requireDrawn("Download complete")
 }
+
+// queueOf puts links in the queue as audio and starts it.
+func queueOf(links ...string) []answer {
+	var replies []answer
+	for _, link := range links {
+		replies = append(replies, pick("Link"), text(link), pick("Audio"), pick("Opus"), pick("Add to queue"))
+	}
+	return append(replies, pick("Queue"), pick("Start queue"))
+}
+
+func failed(line string) []ytdlp.RunEvent {
+	return []ytdlp.RunEvent{logEvent("ERROR: " + line), doneEvent(errors.New("download failed"))}
+}
+
+func TestLeavingAFinishedQueueKeepsWhatCanStillBeSaved(t *testing.T) {
+	const next = "https://media.example.test/next"
+	file := filepath.Join(t.TempDir(), "song.opus")
+	downloader := newFakeDownloader()
+	downloader.setScripts(failed("HTTP Error 503: Service Unavailable"), failed("Video unavailable"), []ytdlp.RunEvent{completedEvent(file), doneEvent(nil)})
+	replies := queueOf("https://media.example.test/busy", "https://media.example.test/gone", "https://media.example.test/fine")
+	prompter := &pastingPrompter{
+		scriptPrompter: script(append(replies, pick("‹ Back"), answer{kind: answerText, err: app.ErrBack}, pick("Queue"), pick("‹ Back"), pick("Quit"), pick("Quit and lose them"))...),
+		after:          "Start queue", pastes: []string{"no link at all", next},
+	}
+	s := newSession(t, prompter.scriptPrompter, func(o *app.Options) { o.Downloader, o.Prompter = downloader, prompter })
+	s.prompter.autoSource = false
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("That is not a link caxxxd can open", "1 unfinished download is in the queue again")
+	menus := s.prompter.menusFor("Download queue")
+	if last := menus[len(menus)-1]; len(last) != 3 || !slices.Contains(last, "1 · Example Video") {
+		t.Fatalf("the queue holds %v, want the download that can work later and not the one that is gone", last)
+	}
+}
+
+func TestAStoppedQueueRemembersWhatHasFailed(t *testing.T) {
+	const full = "unable to write data: [Errno 28] No space left on device"
+	file := filepath.Join(t.TempDir(), "song.opus")
+	saved := []ytdlp.RunEvent{completedEvent(file), doneEvent(nil)}
+	for name, test := range map[string]struct {
+		scripts [][]ytdlp.RunEvent
+		ways    []answer
+		want    []string
+	}{
+		"skipped":            {[][]ytdlp.RunEvent{failed("Video unavailable"), failed(full), saved}, []answer{pick("Skip item"), pick("Start queue"), pick("Quit")}, []string{"Queue finished", "2 not saved"}},
+		"skipped at the end": {[][]ytdlp.RunEvent{failed("Video unavailable"), saved, failed(full)}, []answer{pick("Skip item"), pick("Quit")}, []string{"Queue finished"}},
+		"the rest taken out": {[][]ytdlp.RunEvent{failed("Video unavailable"), failed(full)}, []answer{pick("Skip item"), pick("1 · "), pick("Remove from queue"), pick("Quit")}, []string{"Queue finished"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			downloader := newFakeDownloader()
+			downloader.setScripts(test.scripts...)
+			replies := queueOf("https://media.example.test/gone", "https://media.example.test/2", "https://media.example.test/3")
+			s := newSession(t, script(append(replies, test.ways...)...), func(o *app.Options) { o.Downloader = downloader })
+			s.prompter.autoSource = false
+			s.run()
+
+			s.requireScripted()
+			s.requireDrawn(test.want...)
+			last := s.prompter.menus[len(s.prompter.menus)-1]
+			if last.labels[0] != "Try the unfinished ones again" || !slices.Contains(last.details, "media is unavailable") || !slices.Contains(last.details, "not enough disk space") {
+				t.Fatalf("the end of the queue shows %v, want the two that failed before it was stopped", last)
+			}
+		})
+	}
+}
+
+func TestAQueueOffersTheSessionOfTheBrowserAtItsEnd(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "song.opus")
+	downloader := newFakeDownloader()
+	downloader.setScripts(failed("Private video. Sign in if you've been granted access"), []ytdlp.RunEvent{completedEvent(file), doneEvent(nil)})
+	replies := queueOf("https://media.example.test/mine", "https://media.example.test/2")
+	s := newSession(t, script(append(replies, pick("Browser cookies"), pick("Helium"), pick("Quit"))...), func(o *app.Options) { o.Downloader = downloader })
+	s.prompter.autoSource = false
+	s.run()
+
+	s.requireScripted()
+	if downloader.runs != 3 || !slices.Contains(downloader.args, "--cookies-from-browser") {
+		t.Fatalf("yt-dlp ran %d times, the last one with %v", downloader.runs, downloader.args)
+	}
+}

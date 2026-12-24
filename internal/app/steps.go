@@ -149,7 +149,7 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 	case stageCapture:
 		return a.askCapture(ctx)
 	case stageQueue:
-		return a.askQueue()
+		return a.askQueue(ctx)
 	case stageHistory:
 		return a.askHistory()
 	case stageFolder:
@@ -403,8 +403,8 @@ func (a *App) linkFailed(ctx context.Context, failure Failure) (stage, error) {
 		ways = append(ways, recovery{label: "Try again", detail: "ask for the same link once more", next: stageAgain})
 	}
 	next, err := a.reportFailure(ctx, failure, append(ways, another, menu)...)
-	if next == stageSource {
-		a.batch = nil
+	if next == stageSource && err == nil {
+		a.resetForNextDownload()
 	}
 	return next, err
 }

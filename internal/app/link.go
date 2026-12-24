@@ -112,7 +112,6 @@ func (a *App) startDownload() (stage, error) {
 	if err := a.enqueue(); err != nil {
 		return stageReview, err
 	}
-	a.clearResults()
 	return a.startNextQueued()
 }
 

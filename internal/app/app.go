@@ -661,7 +661,7 @@ func (a *App) resetForNextDownload() {
 	a.replace = ""
 	a.playlist = playlistRun{}
 	a.queueRunning = false
-	a.clearResults()
+	a.leaveResults()
 	a.clearManualSelection()
 }
 

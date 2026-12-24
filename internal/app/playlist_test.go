@@ -149,6 +149,28 @@ func TestAMissingItemIsAskedForAgainWithoutTheSavedOnes(t *testing.T) {
 	}
 }
 
+func TestAListOffersTheSessionOfTheBrowserForWhatIsPrivate(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "Example EP")
+	downloader := newFakeDownloader()
+	var left []string
+	downloader.onStart = func(args []string) { left = archived(t, args) }
+	downloader.setScripts(
+		[]ytdlp.RunEvent{
+			itemEvent(1, "One", false), completedEvent(filepath.Join(folder, "One.mp3")),
+			logEvent("ERROR: [soundcloud] 2: Private video. Sign in if you've been granted access"),
+			itemEvent(3, "Three", false), completedEvent(filepath.Join(folder, "Three.mp3")), doneEvent(errors.New("exit status 1")),
+		},
+		[]ytdlp.RunEvent{itemEvent(2, "Two", false), completedEvent(filepath.Join(folder, "Two.mp3")), doneEvent(nil)},
+	)
+	s := playlistSession(t, downloader, pick("Browser cookies"), pick("Helium"), pick("Quit")).run()
+
+	s.requireScripted()
+	s.requireDrawn("1 of 3 items", "Download complete")
+	if !slices.Equal(left, []string{"1", "3"}) || !slices.Contains(downloader.args, "--cookies-from-browser") {
+		t.Fatalf("the second run left out %v and was given %v", left, downloader.args)
+	}
+}
+
 func TestTheReasonAnItemIsMissingOutlivesTheOutputAfterIt(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "Example EP")
 	events := []ytdlp.RunEvent{logEvent("ERROR: [soundcloud] 1: not available"), itemEvent(2, "Two", false)}

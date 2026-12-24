@@ -194,6 +194,8 @@ type lost struct {
 	// next time.
 	reason  string
 	passing bool
+	// signIn means that the site may give it to someone it knows.
+	signIn bool
 	// live is an item that is left out for as long as it is live.
 	live bool
 }
@@ -230,7 +232,7 @@ func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 		if r.streaming[entry.ID] {
 			item.reason, item.passing, item.live = "live right now, open it by itself", false, true
 		} else if line != "" {
-			item.reason, item.passing = troubleLabel(line)
+			item.reason, item.passing, item.signIn = troubleLabel(line)
 		} else if entry.Gone {
 			item.reason, item.passing = "removed or private", false
 		}
@@ -249,17 +251,17 @@ func (r *playlistRun) reasonsDiffer(entries []ytdlp.Entry) bool {
 }
 
 // troubleLabel puts an error of yt-dlp in a few words.
-func troubleLabel(line string) (label string, passing bool) {
+func troubleLabel(line string) (label string, passing, signIn bool) {
 	failure := classifyDownloadError(errors.New(line), []string{line})
 	switch failure.Category {
 	case FailureTool:
 		text := troubleWith.ReplaceAllString(line, "")
-		return ytdlp.SafeDiagnostic(strings.TrimSpace(strings.TrimPrefix(text, "ERROR:"))), true
+		return ytdlp.SafeDiagnostic(strings.TrimSpace(strings.TrimPrefix(text, "ERROR:"))), true, false
 	case FailureNetwork, FailureTooMany, FailureRobot, FailureProcessing, FailureDiskFull, FailureNotStarted:
 		passing = true
 	}
 	label = string(failure.Category)
-	return strings.ToLower(label[:1]) + label[1:], passing
+	return lowerFirst(label), passing, failure.signInHelps()
 }
 
 // sample turns the progress of one item into that of the whole list. The title

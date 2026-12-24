@@ -157,7 +157,7 @@ func TestAskQueueStartsItemsInOrderOnlyAfterTheUserChoosesStart(t *testing.T) {
 	prompt := &queueTestPrompter{answers: []string{"Start queue"}}
 	a.prompt = prompt
 
-	next, err := a.askQueue()
+	next, err := a.askQueue(t.Context())
 	if err != nil {
 		t.Fatalf("askQueue() error = %v", err)
 	}
@@ -222,7 +222,7 @@ func TestAskQueueRemovesAnItemOnlyAfterTheUserChoosesRemove(t *testing.T) {
 	prompt := &queueTestPrompter{answers: []string{"1 · Queue item", "Remove from queue", "‹ Back"}}
 	a.prompt = prompt
 
-	next, err := a.askQueue()
+	next, err := a.askQueue(t.Context())
 	if err != nil {
 		t.Fatalf("askQueue() error = %v", err)
 	}

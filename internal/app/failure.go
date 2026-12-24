@@ -187,7 +187,7 @@ func (f Failure) signInHelps() bool {
 // passes reports whether the same link can work a little later.
 func (f Failure) passes() bool {
 	switch f.Category {
-	case FailureNetwork, FailureTooMany, FailureRobot, FailureNotStarted, FailureTool:
+	case FailureNetwork, FailureTooMany, FailureRobot, FailureNotStarted, FailureTool, FailureCookies:
 		return true
 	}
 	return false
