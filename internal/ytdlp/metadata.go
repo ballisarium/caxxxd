@@ -111,7 +111,8 @@ func (r rawItem) opened() bool {
 
 // items returns what a list holds, without the gaps yt-dlp leaves for items it
 // could not read, and whether any of them may be a list as well: yt-dlp names
-// the extractor of an address it knows to be a single item.
+// the extractor of an address it knows to be a single item. A podcast feed names
+// none, but it gives the length of an episode, which no list has.
 func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 	for index, payload := range r.Entries {
 		item := &rawItem{position: index + 1, payload: payload}
@@ -122,7 +123,7 @@ func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 			continue
 		}
 		items = append(items, *item)
-		nested = nested || !item.opened() && item.IEKey == ""
+		nested = nested || !item.opened() && item.IEKey == "" && item.Duration <= 0
 	}
 	return items, nested, nil
 }

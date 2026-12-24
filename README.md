@@ -72,8 +72,8 @@ and why.
 
 ### playlists
 
-paste the link of a playlist, an album, or an artist's page, such as a
-SoundCloud set, to download all of it with one choice of quality or audio
+paste the link of a playlist, an album, an artist's page, or a podcast feed, such
+as a SoundCloud set, to download all of it with one choice of quality or audio
 format. the files go into a folder named after the playlist and its ID, inside
 your download folder. a playlist found inside another one gets a folder of its
 own. the tracks of an album start with their number on it.

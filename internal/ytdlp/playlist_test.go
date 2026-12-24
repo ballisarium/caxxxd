@@ -187,6 +187,22 @@ func TestAnEmptyPlaylistOffersNothing(t *testing.T) {
 	}
 }
 
+func TestTheEpisodesOfAPodcastAreItems(t *testing.T) {
+	// A feed names addresses alone. A length says that one is an episode.
+	episode := `{"_type":"url_transparent","url":"https://example.test/1.mp3","title":"One","duration":1151}`
+	runner := &listRunner{
+		list: []byte(`{"_type":"playlist","extractor":"generic","extractor_key":"Generic","title":"A show","entries":[` + episode + `,` + episode + `]}`),
+		item: []byte(`{"_type":"playlist","entries":[{"id":"1","title":"One","ext":"mp3","vcodec":"none","acodec":"mp3","url":"https://example.test/1.mp3","format_id":"0"}]}`),
+	}
+	info, err := ytdlp.Client{Binary: "yt-dlp", Runner: runner}.Fetch(context.Background(), "https://example.test/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Nested || info.Items != 2 || !info.SoundOnly {
+		t.Fatalf("Items = %d, Nested = %v, SoundOnly = %v; want 2 episodes to listen to", info.Items, info.Nested, info.SoundOnly)
+	}
+}
+
 func TestBuildPlaylistDownloadKeepsItsFilesTogether(t *testing.T) {
 	request := ytdlp.DownloadRequest{
 		URL: listURL, OutputDir: "/tmp/out", Playlist: true,
