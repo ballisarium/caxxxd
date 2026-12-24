@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/deps"
@@ -179,5 +180,16 @@ func TestCheckReportsToolsThatAnswerNoVersionFlag(t *testing.T) {
 
 	if status := checker.Check(context.Background()); status.Ready() {
 		t.Fatalf("status = %#v, want not ready", status)
+	}
+}
+
+func TestAToolIsAskedInAGroupOfItsOwn(t *testing.T) {
+	tool := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho $$ $(ps -o pgid= -p $$)\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	version, err := deps.NewChecker().Version(context.Background(), tool)
+	if ids := strings.Fields(version); err != nil || len(ids) != 2 || ids[0] != ids[1] {
+		t.Fatalf("process and group are %q, %v: Ctrl+C would end the tool", version, err)
 	}
 }

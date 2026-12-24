@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,5 +205,38 @@ func TestSaveReportsUnwritableLocation(t *testing.T) {
 	store := config.NewStore(filepath.Join(blocker, "config.json"))
 	if err := store.Save(config.Default()); err == nil {
 		t.Fatal("Save succeeded even though the parent path is a file")
+	}
+}
+
+func TestTwoWindowsKeepEachOthersSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	first, second := config.NewStore(path), config.NewStore(path)
+	if err := errors.Join(
+		first.Update(func(stored *config.Config) { stored.CookieBrowser = "firefox" }),
+		second.Update(func(stored *config.Config) { stored.OutputDir = "/Volumes/Media" }),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := first.Load(); err != nil || stored.CookieBrowser != "firefox" || stored.OutputDir != "/Volumes/Media" {
+		t.Fatalf("stored %+v, %v", stored, err)
+	}
+}
+
+func TestADamagedFileDoesNotReplaceAnEarlierOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	for _, content := range []string{"first", "second"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := config.SetAside(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := os.ReadFile(kept); err != nil || string(saved) != content {
+			t.Fatalf("%s holds %q, %v", kept, saved, err)
+		}
+	}
+	if saved, err := os.ReadFile(path + ".broken"); err != nil || string(saved) != "first" {
+		t.Fatalf("the first one became %q, %v", saved, err)
 	}
 }

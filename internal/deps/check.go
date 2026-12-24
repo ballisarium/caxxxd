@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/ballisarium/caxxxd/internal/process"
 )
 
 // Dependency describes a single external tool.
@@ -144,6 +146,9 @@ func executableVersion(ctx context.Context, path string) (string, error) {
 
 func runVersion(ctx context.Context, path string, flag string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, flag)
+	// Ctrl+C is for caxxxd. A tool that it ended would seem to be broken.
+	process.ConfigureGroup(cmd)
+	cmd.Cancel = func() error { return process.KillGroup(cmd) }
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {

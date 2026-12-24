@@ -76,6 +76,19 @@ func (s Store) Load() (Config, error) {
 	return value, nil
 }
 
+// Update changes some of the stored preferences and leaves the others as they are now:
+// another caxxxd may have changed them since this one started.
+func (s Store) Update(change func(*Config)) error {
+	return locked(s.Path, func() error {
+		value, err := s.Load()
+		if err != nil {
+			return err
+		}
+		change(&value)
+		return s.Save(value)
+	})
+}
+
 // Save writes the preferences atomically.
 func (s Store) Save(value Config) error {
 	payload, err := json.MarshalIndent(value, "", "  ")

@@ -15,7 +15,17 @@ var ErrDamaged = errors.New("the file is damaged")
 // does not stand in the way for ever. It returns that name.
 func SetAside(path string) (string, error) {
 	kept := path + ".broken"
-	return kept, os.Rename(path, kept)
+	err := locked(path, func() error {
+		// Another one may have been kept before.
+		for number := 2; ; number++ {
+			if _, err := os.Lstat(kept); err != nil {
+				break
+			}
+			kept = fmt.Sprintf("%s.broken%d", path, number)
+		}
+		return os.Rename(path, kept)
+	})
+	return kept, err
 }
 
 // locked runs change while no other caxxxd can do the same with this file.
