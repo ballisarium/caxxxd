@@ -105,7 +105,7 @@ func TestPastedTextAnswersAMenuThatTakesIt(t *testing.T) {
 	// whatever it was that stood between them.
 	for _, separator := range []string{"\r", "\u2028"} {
 		run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
-			_, err := console.SelectOrPaste(in, "Pick a source", []MenuItem{{ID: "one", Label: "One"}}, "one", 8)
+			_, err := console.SelectOrPaste(in, "Pick a source", []MenuItem{{ID: "one", Label: "One"}}, "one", 8, false)
 			var pasted *ErrPasted
 			if errors.As(err, &pasted) {
 				return pasted.Text, nil
@@ -119,6 +119,23 @@ func TestPastedTextAnswersAMenuThatTakesIt(t *testing.T) {
 		if err != nil || text != "https://example.test/видео\nhttps://second.test/" {
 			t.Fatalf("menu returned (%q, %v) for %q, want the pasted lines", text, err, separator)
 		}
+	}
+}
+
+func TestTypingAnAddressInAMenuOpensTheField(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		_, err := console.SelectOrPaste(in, "Pick a source", []MenuItem{{ID: "one", Label: "One"}}, "one", 8, true)
+		var typed *ErrPasted
+		if !errors.As(err, &typed) {
+			return "", err
+		}
+		return console.ReadLine(in, "> ", typed.Text)
+	})
+	run.waitFor("Pick a source")
+	run.send("видео.example/1")
+	line, err := run.finish()
+	if err != nil || line != "видео.example/1" {
+		t.Fatalf("the field holds (%q, %v), want all that was typed", line, err)
 	}
 }
 

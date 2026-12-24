@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ui"
@@ -77,13 +78,20 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	}
 	a.savePreferences()
 
-	note := "Ctrl+C stops the download · Saving to " + shown(collapseHome(a.outputDir, a.options.Home))
+	ending := "Ctrl+C stops the download"
+	if a.recording() {
+		ending = "Ctrl+C stops the recording and saves it"
+	}
+	note := ending + " · Saving to " + shown(collapseHome(a.outputDir, a.options.Home))
 	if a.inBatch() {
 		note = fmt.Sprintf("%d of %d in the queue · %s", len(a.results)+1, len(a.results)+1+len(a.queue), note)
 	}
 	a.console.Heading(a.info.Title, note)
+	began := time.Now()
 	result, err := a.stream(ctx, args)
-	if result == outcomeDone {
+	if result == outcomeCancelled && a.recording() && ctx.Err() == nil {
+		result, err = a.keepRecording(ctx, request, began)
+	} else if result == outcomeDone {
 		result, err = a.finish(ctx, request, replace, space)
 	}
 	if closeErr := space.close(result == outcomeDone); closeErr != nil {
@@ -404,6 +412,10 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 }
 
 func (a *App) finishingLabel() string {
+	if a.recording() {
+		// yt-dlp does not say how much has come.
+		return "Recording"
+	}
 	switch a.mode {
 	case domain.MediaModeVideo:
 		return "Joining picture and sound"

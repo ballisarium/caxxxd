@@ -36,12 +36,17 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 	}
 	stages := []stage{stageLink, stageBrowserPage, stageQueue, stageHistory, stageFolder, stageCookies, stageSources}
 
-	picked, pasted, err := a.chooseOrPaste(sourceQuestion, choices, 0)
+	picked, pasted, err := a.chooseOrPaste(sourceQuestion, choices, 0, true)
 	if errors.Is(err, ErrBack) {
 		return stageSource, nil
 	}
 	if err != nil {
 		return stageSource, err
+	}
+	if len([]rune(pasted)) == 1 {
+		// Someone is typing an address. The rest of it goes into the field.
+		a.url = pasted
+		return stageLink, nil
 	}
 	if pasted != "" {
 		return a.openText(ctx, pasted, stageSource)

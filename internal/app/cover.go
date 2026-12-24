@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/jpeg" // the formats a cover is saved in
 	_ "image/png"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -122,14 +123,36 @@ func moveWithoutReplacing(source, target string) (string, error) {
 	}
 }
 
+// sameContent compares files piece by piece. A video does not fit into memory.
 func sameContent(first, second string) bool {
-	if first == second {
-		return true
-	}
-	one, err := os.ReadFile(first)
+	one, err := os.Open(first)
 	if err != nil {
 		return false
 	}
-	two, err := os.ReadFile(second)
-	return err == nil && bytes.Equal(one, two)
+	defer one.Close()
+	two, err := os.Open(second)
+	if err != nil {
+		return false
+	}
+	defer two.Close()
+
+	oneInfo, oneErr := one.Stat()
+	twoInfo, twoErr := two.Stat()
+	if oneErr != nil || twoErr != nil || oneInfo.Size() != twoInfo.Size() {
+		return false
+	}
+	if os.SameFile(oneInfo, twoInfo) {
+		return first == second
+	}
+	const piece = 256 << 10
+	left, right := make([]byte, piece), make([]byte, piece)
+	for {
+		read, err := io.ReadFull(one, left)
+		if _, otherErr := io.ReadFull(two, right[:read]); otherErr != nil && read > 0 || !bytes.Equal(left[:read], right[:read]) {
+			return false
+		}
+		if err != nil {
+			return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		}
+	}
 }

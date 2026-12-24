@@ -332,7 +332,7 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	}
 	if info.Live {
 		a.carry("This is live right now",
-			"It is saved from this moment until it ends. Stopping it earlier leaves an unfinished .part file.")
+			"It is recorded from the moment the download starts until it ends. Ctrl+C stops earlier and saves what there is.")
 	}
 	return stageMode, nil
 }
@@ -345,6 +345,9 @@ func (a *App) showMedia() {
 	}
 
 	duration, extent := ui.FormatDuration(a.info.Duration), bestPicture(a.info.Formats)
+	if a.info.Live {
+		duration = "live"
+	}
 	if a.info.Playlist {
 		extent = itemsLabel(a.info)
 		if a.info.Duration <= 0 {
@@ -1098,8 +1101,11 @@ func (a *App) askReview() (stage, error) {
 		return func() (stage, error) { return next, nil }
 	}
 	download := "save the file with these settings"
-	if a.info.Playlist {
+	switch {
+	case a.info.Playlist:
 		download = "save every item with these settings"
+	case a.recording():
+		download = "record until it ends or you press Ctrl+C"
 	}
 	rows := []row{
 		{Choice{Label: "Download", Detail: download, Acts: true}, goTo(stageDownload)},

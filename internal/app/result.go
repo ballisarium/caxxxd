@@ -190,7 +190,7 @@ func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked
 	}
 	choices = append(choices, quitChoice)
 
-	picked, pasted, err := a.chooseOrPaste("What now?", choices, 0)
+	picked, pasted, err := a.chooseOrPaste("What now?", choices, 0, false)
 	switch {
 	case errors.Is(err, ErrBack), err == nil && pasted == "" && picked == own:
 		a.resetForNextDownload()
@@ -212,9 +212,9 @@ func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked
 }
 
 // chooseOrPaste shows a menu that a pasted link answers as well.
-func (a *App) chooseOrPaste(question string, choices []Choice, initial int) (picked int, pasted string, err error) {
+func (a *App) chooseOrPaste(question string, choices []Choice, initial int, typing bool) (picked int, pasted string, err error) {
 	if paster, ok := a.prompt.(pastePrompter); ok {
-		return paster.ChooseOrPaste(question, choices, initial)
+		return paster.ChooseOrPaste(question, choices, initial, typing)
 	}
 	picked, err = a.prompt.Choose(question, choices, initial)
 	return picked, "", err

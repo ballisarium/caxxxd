@@ -13,7 +13,7 @@ type pastingPrompter struct {
 	pastes []string
 }
 
-func (p *pastingPrompter) ChooseOrPaste(question string, choices []app.Choice, initial int) (int, string, error) {
+func (p *pastingPrompter) ChooseOrPaste(question string, choices []app.Choice, initial int, _ bool) (int, string, error) {
 	if len(p.pastes) > 0 {
 		pasted := p.pastes[0]
 		p.pastes = p.pastes[1:]

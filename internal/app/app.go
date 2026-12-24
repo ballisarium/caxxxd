@@ -67,6 +67,7 @@ type Options struct {
 	Client              ytdlp.Client
 	Downloader          Downloader
 	Trimmer             Trimmer
+	Remuxer             Remuxer
 	TranscriptConverter TranscriptConverter
 	ConfigStore         config.Store
 	RevealFile          func(string) error
@@ -225,6 +226,9 @@ func withDefaults(options Options) Options {
 	}
 	if options.Trimmer == nil {
 		options.Trimmer = ytdlp.Trimmer{Binary: "ffmpeg"}
+	}
+	if options.Remuxer == nil {
+		options.Remuxer = ytdlp.Trimmer{Binary: "ffmpeg"}
 	}
 	if options.TranscriptConverter == nil {
 		options.TranscriptConverter = ytdlp.TranscriptConverter{}

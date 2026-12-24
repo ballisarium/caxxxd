@@ -41,11 +41,15 @@ type menuOptions struct {
 	// paste makes pasted text an answer of its own instead of a filter. It is
 	// the opening menu's, which also has nothing for Esc to go back to.
 	paste bool
+	// typing makes the first character typed an answer as well. Whoever starts to
+	// type an address there has not looked for the field first.
+	typing bool
 	// layout makes the prompt and the items again for another width.
 	layout func(width int) (string, []MenuItem)
 }
 
-// ErrPasted carries text pasted into a menu that takes it as an answer.
+// ErrPasted carries text pasted into a menu that takes it as an answer, or the first
+// character of what is being typed.
 type ErrPasted struct{ Text string }
 
 func (e *ErrPasted) Error() string { return "text was pasted into the menu" }
@@ -56,9 +60,10 @@ func (c *Console) SelectItems(in *os.File, prompt string, items []MenuItem, init
 }
 
 // SelectOrPaste is SelectItems for a menu that can also be answered by pasting:
-// the text comes back as an *ErrPasted.
-func (c *Console) SelectOrPaste(in *os.File, prompt string, items []MenuItem, initialID string, height int) (string, error) {
-	return c.selectStatic(in, prompt, items, initialID, menuOptions{height: height, paste: true})
+// the text comes back as an *ErrPasted. With typing, so does the first character
+// typed.
+func (c *Console) SelectOrPaste(in *os.File, prompt string, items []MenuItem, initialID string, height int, typing bool) (string, error) {
+	return c.selectStatic(in, prompt, items, initialID, menuOptions{height: height, paste: true, typing: typing})
 }
 
 // SelectTable is SelectItems for rows that are columns of their own, which take
@@ -270,6 +275,11 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		case '\x15':
 			query = ""
 		default:
+			if options.typing && unicode.IsPrint(key) && key != ' ' {
+				// The rest may be here already. It is for whoever asks next.
+				c.typed = keys.arrived
+				return "", &ErrPasted{Text: string(key)}
+			}
 			if options.filter && unicode.IsPrint(key) {
 				query += string(key)
 			}

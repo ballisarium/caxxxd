@@ -56,7 +56,7 @@ type Prompter interface {
 // pastePrompter is a Prompter whose menus can also be answered by pasting. The
 // pasted text is returned instead of an index when there is any.
 type pastePrompter interface {
-	ChooseOrPaste(question string, choices []Choice, initial int) (int, string, error)
+	ChooseOrPaste(question string, choices []Choice, initial int, typing bool) (int, string, error)
 }
 
 // tablePrompter is a Prompter that asks for a table again in another shape when
@@ -112,10 +112,11 @@ func (p TerminalPrompter) Choose(question string, choices []Choice, initial int)
 	})
 }
 
-// ChooseOrPaste shows a menu of choices that pasted text answers as well.
-func (p TerminalPrompter) ChooseOrPaste(question string, choices []Choice, initial int) (int, string, error) {
+// ChooseOrPaste shows a menu of choices that pasted text answers as well, and with
+// typing the first character typed.
+func (p TerminalPrompter) ChooseOrPaste(question string, choices []Choice, initial int, typing bool) (int, string, error) {
 	picked, err := p.choose(choices, initial, func(items []ui.MenuItem, selected string) (string, error) {
-		return p.console.SelectOrPaste(p.in, question, items, selected, menuHeight)
+		return p.console.SelectOrPaste(p.in, question, items, selected, menuHeight, typing)
 	})
 	var pasted *ui.ErrPasted
 	if errors.As(err, &pasted) {
