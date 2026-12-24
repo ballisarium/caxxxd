@@ -269,6 +269,21 @@ func TestThePrefillIsEditable(t *testing.T) {
 	}
 }
 
+func TestAPasteReplacesAnUntouchedPrefill(t *testing.T) {
+	for _, test := range []struct{ typed, want string }{
+		{"\x1b[200~https://b.test/2\x1b[201~", "https://b.test/2"},
+		// Moving the cursor says where the paste belongs.
+		{"\x1b[D\x1b[C\x1b[200~?page=2\x1b[201~", "https://a.test/1?page=2"},
+	} {
+		run := startReadLine(t, "▸ ", "https://a.test/1")
+		run.waitFor("https://a.test/1")
+		run.send(test.typed)
+		if line, err := run.finish(); err != nil || line != test.want {
+			t.Fatalf("%q gave (%q, %v), want %q", test.typed, line, err, test.want)
+		}
+	}
+}
+
 func TestCtrlWDeletesBackToWhitespace(t *testing.T) {
 	// A word here is what a terminal means by one: text back to the previous
 	// space. On a path without spaces that is the whole path, which is worth

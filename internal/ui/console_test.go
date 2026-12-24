@@ -560,3 +560,14 @@ func TestLiveViewsDrawNothingIntoATranscript(t *testing.T) {
 		t.Fatalf("the outcome should still be reported:\n%q", output.String())
 	}
 }
+
+func TestTheProgressLineLeavesOutWhatDoesNotFit(t *testing.T) {
+	progress := &Progress{console: &Console{}}
+	for room, want := range map[int]string{
+		60: "1.6 MiB / 4.6 MiB · 1.2 MiB/s · 3s left", 30: "1.6 MiB / 4.6 MiB · 1.2 MiB/s", 20: "1.6 MiB / 4.6 MiB", 10: "1.6 MiB /…",
+	} {
+		if got := progress.numbers("1.6 MiB / 4.6 MiB | 1.2 MiB/s | 3s left", room); styleCode.ReplaceAllString(got, "") != want {
+			t.Errorf("%d columns hold %q, want %q", room, got, want)
+		}
+	}
+}

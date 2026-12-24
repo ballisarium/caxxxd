@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -71,6 +72,9 @@ type Console struct {
 	// typed is what was typed while the terminal was being asked about itself.
 	// The first prompt reads it ahead of the keyboard.
 	typed []byte
+
+	// entered is when Enter last came, in whatever menu that was.
+	entered time.Time
 
 	// keyboard is what the live views hold on to while they are on screen.
 	keyboard *os.File

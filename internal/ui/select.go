@@ -244,7 +244,9 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 				break
 			}
 			choice := items[matches[selected]]
-			if choice.Acts && time.Since(opened) < actingDelay {
+			rested := time.Since(c.entered) >= actingDelay
+			c.entered = time.Now()
+			if choice.Acts && (!rested || time.Since(opened) < actingDelay) {
 				break
 			}
 			question, _, _ := strings.Cut(prompt, "\n")
@@ -293,7 +295,8 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 }
 
 // actingDelay is how long a menu is on screen before a row that acts takes an
-// Enter. The second one of a double press comes well within it.
+// Enter, and how long the key has to rest before. The second one of a double press
+// comes well within it, and so does every one of a key that is held down.
 const actingDelay = 300 * time.Millisecond
 
 // rankMenuItems is which items hold every word typed, in their own order, except

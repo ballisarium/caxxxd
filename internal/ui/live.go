@@ -389,16 +389,21 @@ func (p *Progress) render() string {
 	}
 
 	room := p.console.width - 2*margin - visibleWidth(lead) - 2
-	return indent(lead + "  " + p.numbers(truncateVisible(detail, room)))
+	return indent(lead + "  " + p.numbers(detail, room))
 }
 
-// numbers sets the figures apart from the marks between them.
-func (p *Progress) numbers(detail string) string {
+// numbers sets the figures apart from the marks between them. The last ones are left
+// out where there is no room for them.
+func (p *Progress) numbers(detail string, room int) string {
+	const between = " · "
 	parts := strings.Split(detail, " | ")
-	for index := range parts {
-		parts[index] = p.console.theme.Ink.Sprint(parts[index])
+	for len(parts) > 1 && visibleWidth(strings.Join(parts, between)) > room {
+		parts = parts[:len(parts)-1]
 	}
-	return strings.Join(parts, p.console.theme.Slate.Sprint(" · "))
+	for index := range parts {
+		parts[index] = p.console.theme.Ink.Sprint(truncateVisible(parts[index], room))
+	}
+	return strings.Join(parts, p.console.theme.Slate.Sprint(between))
 }
 
 // bar draws the filled part with a brighter cell at its head, so the edge of

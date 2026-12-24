@@ -413,6 +413,25 @@ func TestARowThatActsWaitsToBeSeen(t *testing.T) {
 	}
 }
 
+func TestAHeldEnterDoesNotAct(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		return console.SelectItems(in, "What now?", []MenuItem{{ID: "open", Label: "Open file", Acts: true}, {ID: "back", Label: "Back"}}, "open", 8, false)
+	})
+	run.waitFor("What now?")
+	for range 8 {
+		run.send("\r")
+		time.Sleep(actingDelay / 5)
+	}
+	select {
+	case result := <-run.result:
+		t.Fatalf("a key that was held chose %q", result.line)
+	case <-time.After(actingDelay):
+	}
+	if selected, err := run.finish(); err != nil || selected != "open" {
+		t.Fatalf("menu returned (%q, %v), want the row that acts", selected, err)
+	}
+}
+
 func TestAShortWindowKeepsWhatTheScreenIsFor(t *testing.T) {
 	for _, window := range []pty.Winsize{{Rows: 15, Cols: 40}, {Rows: 12, Cols: 80}} {
 		run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
