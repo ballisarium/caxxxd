@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +342,38 @@ func TestTheHistoryStaysWhereItWas(t *testing.T) {
 	}
 	if want := []int{0, 0, 1}; !slices.Equal(prompt.initial, want) {
 		t.Fatalf("the menus started on the rows %v, want %v", prompt.initial, want)
+	}
+}
+
+func TestARepeatGivesTheFolderBack(t *testing.T) {
+	app, history, _ := newHistoryTestApp(t)
+	usual := app.preferences.OutputDir
+	app.outputDir = usual
+	other := filepath.Join(filepath.Dir(history.Path), "other")
+	entry := config.HistoryEntry{Path: filepath.Join(other, "talk.srt"), Mode: domain.MediaModeSubtitles, SubtitleFormat: domain.SubtitleFormatSRT}
+	app.repeatHistoryEntry(entry)
+	if app.outputDir != other || app.subtitleFormat != domain.SubtitleFormatSRT {
+		t.Fatalf("a repeat saves %q to %q", app.subtitleFormat, app.outputDir)
+	}
+	app.savePreferences()
+	if kept, err := app.options.ConfigStore.Load(); err != nil || kept.OutputDir != usual {
+		t.Fatalf("the folder of an old download became the setting: %q, %v", kept.OutputDir, err)
+	}
+	if app.resetForNextDownload(); app.outputDir != usual {
+		t.Fatalf("the next download goes to %q", app.outputDir)
+	}
+}
+
+func TestASmallerSizeThanThereIsStartsOnTheSmallest(t *testing.T) {
+	app, _, prompt := newHistoryTestApp(t)
+	app.maxHeight = 360
+	for _, height := range []int{1080, 720} {
+		app.info.Formats = append(app.info.Formats, ytdlp.Format{ID: strconv.Itoa(height), Kind: ytdlp.FormatKindVideo, Width: height * 16 / 9, Height: height})
+	}
+	if _, err := app.askVideoQuality(); !errors.Is(err, ErrInterrupted) {
+		t.Fatal(err)
+	}
+	if label := prompt.menus[0][prompt.initial[0]].Label; label != "720p" {
+		t.Fatalf("the menu starts on %q, want the size closest to 360p", label)
 	}
 }

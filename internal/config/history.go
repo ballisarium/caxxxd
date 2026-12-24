@@ -29,6 +29,8 @@ type HistoryEntry struct {
 	// MaxHeight is zero for the best there was, and in entries of older versions.
 	MaxHeight   int                `json:"max_height,omitempty"`
 	AudioFormat domain.AudioFormat `json:"audio_format,omitempty"`
+	// SubtitleFormat is empty for plain text, and in entries of older versions.
+	SubtitleFormat domain.SubtitleFormat `json:"subtitle_format,omitempty"`
 }
 
 // HistoryStore reads and writes download history at a fixed path.

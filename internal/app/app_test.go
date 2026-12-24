@@ -351,6 +351,9 @@ func TestTextWithoutALinkIsNotLookedUp(t *testing.T) {
 
 	session.requireDrawn("That is not a link caxxxd can open", "starting with https://")
 	session.requireNotDrawn("Asking yt-dlp")
+	if given := session.prompter.prefills[1]; given != "not a link" {
+		t.Fatalf("the field holds %q, want what was typed, to be corrected", given)
+	}
 }
 
 func TestEveryFailureCategoryOffersANextStep(t *testing.T) {

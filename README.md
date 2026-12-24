@@ -241,10 +241,10 @@ caxxxd --cookies
 ```
 
 choose the local browser where you are signed in. the list shows the browsers in
-`/Applications` and `~/Applications` that caxxxd can work with: Safari, Google Chrome,
-Firefox, Brave Browser, Microsoft Edge, Chromium, Opera, Vivaldi, Helium, Arc, Dia,
-Comet, Zen, LibreWolf, Waterfox, and Floorp. the choice is remembered; select **Off**
-to disable it. cookies are off by default.
+`/Applications`, `/Applications/Setapp`, and `~/Applications` that caxxxd can work with:
+Safari, Google Chrome, Firefox, Brave Browser, Microsoft Edge, Chromium, Opera,
+Vivaldi, Helium, Arc, Dia, Comet, Zen, LibreWolf, Waterfox, and Floorp. the choice is
+remembered; select **Off** to disable it. cookies are off by default.
 
 yt-dlp reads cookies for each lookup and download. caxxxd saves only the browser
 name, never a cookie export. macOS may ask for browser-data or Keychain access; for a

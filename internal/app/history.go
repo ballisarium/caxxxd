@@ -35,6 +35,8 @@ func (a *App) recordHistory() {
 		}
 	case domain.MediaModeAudio:
 		entry.AudioFormat = a.audioFormat
+	case domain.MediaModeSubtitles:
+		entry.SubtitleFormat = a.subtitleFormat
 	}
 
 	// A playlist is remembered by its folder. A hundred songs would push out
@@ -217,7 +219,7 @@ func (a *App) repeatHistoryEntry(entry config.HistoryEntry) {
 			a.audioFormat = entry.AudioFormat
 		}
 	case domain.MediaModeSubtitles:
-		a.mode = domain.MediaModeSubtitles
+		a.mode, a.subtitleFormat = domain.MediaModeSubtitles, entry.SubtitleFormat
 	case domain.MediaModeCover:
 		a.mode = domain.MediaModeCover
 	}

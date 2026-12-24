@@ -203,6 +203,8 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 	}
 }
 
+const linkQuestion = "Paste a link"
+
 // askLink takes a URL and turns it into media the rest of the flow can talk
 // about. It is also where a failed lookup comes back to.
 func (a *App) askLink(ctx context.Context) (stage, error) {
@@ -214,8 +216,8 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 
 	// Coming back to this step to fix a typo should not mean typing the whole
 	// link again.
-	typed, err := a.prompt.Text(
-		"Paste a link",
+	typed, err := a.ask(
+		linkQuestion,
 		"One item, a playlist, or several links · Browser cookies: "+a.cookieBrowser(),
 		a.typedLinks(),
 	)
@@ -239,6 +241,10 @@ func (a *App) openText(ctx context.Context, text string, back stage) (stage, err
 	links := linksIn(text)
 	switch len(links) {
 	case 0:
+		if back == stageLink {
+			// Nobody has looked it up, so it is there to be corrected.
+			a.refused = refusal{linkQuestion, text}
+		}
 		a.refuseText()
 		return back, nil
 	case 1:
@@ -550,7 +556,7 @@ func (a *App) askMode() (stage, error) {
 	case "":
 		a.mode = a.preferences.LastMode
 		a.container, a.maxHeight = a.preferences.VideoContainer, a.preferences.MaxHeight
-		a.audioFormat = a.preferences.AudioFormat
+		a.audioFormat, a.cover = a.preferences.AudioFormat, a.preferences.Cover
 		a.repeated = true
 		return stageReview, nil
 	case domain.MediaModeVideo:
@@ -842,6 +848,10 @@ func (a *App) askVideoQuality() (stage, error) {
 	}
 	choices = append(choices, backChoice)
 
+	if last := len(limits) - 1; wanted > 0 && last > 0 && !a.manual.chosen() {
+		// Everything here is larger than that. The smallest comes closest.
+		initial = last
+	}
 	picked, err := a.prompt.Choose("Video quality", choices, initial)
 	if err != nil {
 		return stageVideoQuality, err
@@ -1379,6 +1389,9 @@ func (a *App) reviewFields() []ui.Field {
 			cover := coverLabel(a.cover, a.audioFormat)
 			if size := coverSize(a.info.Cover); size != "" && cover != "none" {
 				cover += " · " + size
+				if a.info.Cover.Original {
+					cover += " up to 10 MB"
+				}
 			}
 			add("Cover", cover)
 		}
@@ -1492,7 +1505,9 @@ func (a *App) askDestination() error {
 
 		expanded := config.ExpandHome(droppedPath(typed, a.options.Home), a.options.Home)
 		if expanded != "" && filepath.IsAbs(expanded) {
-			a.outputDir = filepath.Clean(expanded)
+			if folder := filepath.Clean(expanded); folder != a.outputDir {
+				a.outputDir, a.borrowedFolder = folder, false
+			}
 			return nil
 		}
 		a.reject(typed, "That is not a folder caxxxd can use",

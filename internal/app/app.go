@@ -604,7 +604,7 @@ func (a *App) request() ytdlp.DownloadRequest {
 // rememberChoices notes what the next run should start from. It touches only what was
 // decided here.
 func (a *App) rememberChoices(preferences *config.Config) {
-	if a.outputDir != a.preferences.OutputDir {
+	if a.outputDir != a.preferences.OutputDir && !a.borrowedFolder {
 		preferences.OutputDir = a.outputDir
 	}
 	preferences.LastMode = a.mode
@@ -633,6 +633,13 @@ func (a *App) clearManualSelection() {
 	a.manual = manualSelection{}
 }
 
+// returnFolder goes back to the usual folder after a repeat of an old download.
+func (a *App) returnFolder() {
+	if a.borrowedFolder {
+		a.outputDir, a.borrowedFolder = a.preferences.OutputDir, false
+	}
+}
+
 // resetForNextDownload clears everything about the finished item but keeps the
 // preferences the user just confirmed.
 func (a *App) resetForNextDownload() {
@@ -648,9 +655,7 @@ func (a *App) resetForNextDownload() {
 	}
 	a.mode = ""
 	a.repeated = false
-	if a.borrowedFolder {
-		a.outputDir, a.borrowedFolder = a.preferences.OutputDir, false
-	}
+	a.returnFolder()
 	a.restoreChoices()
 	a.subtitles, a.items = nil, nil
 	a.logs = nil
