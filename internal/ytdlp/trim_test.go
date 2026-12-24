@@ -2,6 +2,7 @@ package ytdlp_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"math"
 	"os"
@@ -193,6 +194,91 @@ func TestTrimmerKeepsEverythingThatWasAskedFor(t *testing.T) {
 			t.Fatalf("the clip is %.2f s long with %.2f s of sound, want 2 of 2", length, float64(loud)/8000)
 		}
 	})
+}
+
+// heard is how long a file plays, and how much of that is not silent.
+func heard(t *testing.T, path string) (length, loud float64) {
+	t.Helper()
+	const rate = 8000
+	samples, err := exec.Command("ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-f", "s16le", "-ac", "1", "-ar", strconv.Itoa(rate), "-").Output()
+	if err != nil {
+		t.Fatalf("decode the clip: %v", err)
+	}
+	for index := 0; index+1 < len(samples); index += 2 {
+		if value := int16(binary.LittleEndian.Uint16(samples[index:])); value > 500 || value < -500 {
+			loud++
+		}
+	}
+	return float64(len(samples)) / 2 / rate, loud / rate
+}
+
+// The last two seconds are asked for. They are the ones that are not silent.
+const silenceThenSound = "aevalsrc='if(gte(t,3),0.5*sin(3000*t),0)':duration=5:sample_rate=16000"
+
+func TestTrimmerKeepsTheCoverOfASoundFile(t *testing.T) {
+	picture := makeMedia(t, "cover.png", "-f", "lavfi", "-i", "color=red:size=16x16", "-frames:v", "1")
+	content, err := os.ReadFile(picture)
+	if err != nil {
+		t.Fatalf("read the cover: %v", err)
+	}
+	block := []byte("\x00\x00\x00\x03\x00\x00\x00\x09image/png\x00\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00\x10\x00\x00\x00\x18\x00\x00\x00\x00")
+	block = append(binary.BigEndian.AppendUint32(block, uint32(len(content))), content...)
+	tag := "METADATA_BLOCK_PICTURE=" + base64.StdEncoding.EncodeToString(block)
+	stream := []string{"-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"}
+
+	tests := []struct {
+		extension string
+		args      []string
+	}{
+		{".opus", []string{"-metadata", tag, "-c:a", "libopus"}},
+		{".ogg", []string{"-metadata", tag, "-ac", "2", "-c:a", "vorbis", "-strict", "experimental"}},
+		{".mp3", append(stream, "-c:a", "libmp3lame")},
+		{".m4a", append(stream, "-c:a", "aac")},
+	}
+	for _, test := range tests {
+		t.Run(test.extension, func(t *testing.T) {
+			path := makeMedia(t, "clip"+test.extension, append([]string{"-f", "lavfi", "-i", silenceThenSound}, test.args...)...)
+			_, sound := heard(t, path)
+			if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 30, End: 32}); err != nil {
+				t.Fatalf("Trim: %v", err)
+			}
+			if covers := probeNumber(t, path, "-select_streams", "v:0", "-show_entries", "stream_disposition=attached_pic"); covers != 1 {
+				t.Fatal("the cover is gone")
+			}
+			length, loud := heard(t, path)
+			if says := probeNumber(t, path, "-show_entries", "format=duration"); length > 2.3 || says > 2.3 || loud < sound-0.01 {
+				t.Fatalf("the clip says %.2f s and plays %.2f, with %.2f of the %.2f s of sound", says, length, loud, sound)
+			}
+		})
+	}
+}
+
+func TestTrimmerFindsTheSoundAheadOfZeroInAnOgg(t *testing.T) {
+	whole := makeMedia(t, "whole.ogg", "-f", "lavfi", "-i", silenceThenSound, "-ac", "2", "-c:a", "vorbis", "-strict", "experimental")
+	// ffmpeg cuts at the start of a page, and gives what is early a time before zero.
+	path := makeMedia(t, "clip.ogg", "-ss", "3", "-i", whole, "-c", "copy")
+	length, sound := heard(t, path)
+	if length < sound+0.5 {
+		t.Fatalf("%.2f s of sound in %.2f, so nothing comes ahead of it", sound, length)
+	}
+	if err := (ytdlp.Trimmer{}).Trim(context.Background(), path, domain.TimeRange{Start: 3, End: 5}); err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
+	if length, loud := heard(t, path); length > 2.3 || loud < sound-0.01 {
+		t.Fatalf("the clip plays %.2f s with %.2f of the %.2f s of sound", length, loud, sound)
+	}
+}
+
+func TestTrimmerTakesTheLongestName(t *testing.T) {
+	t.Setenv("CAXXXD_TRIM_ARGS", filepath.Join(t.TempDir(), "ffmpeg-args"))
+	input := filepath.Join(t.TempDir(), strings.Repeat("x", 251)+".mkv")
+	if err := os.WriteFile(input, []byte("original"), 0o600); err != nil {
+		t.Fatalf("seed input: %v", err)
+	}
+	trimmer := ytdlp.Trimmer{Binary: fakeBinary(t, fakeTrimScript), Probe: fakeBinary(t, fakeProbeScript)}
+	if err := trimmer.Trim(context.Background(), input, domain.TimeRange{Start: 5, End: 12}); err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
 }
 
 func TestTrimmerNormalizesTheFileWithStreamCopyAndReplacesIt(t *testing.T) {

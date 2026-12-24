@@ -1,10 +1,13 @@
 package ytdlp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -22,6 +25,10 @@ const trimWaitGrace = 5 * time.Second
 // trimSlack is how many seconds ahead of its start a clip may carry. Packets do
 // not end on the second, and a file is not written again for a few of them.
 const trimSlack = 0.1
+
+// mp3Skip is how many samples more an MP3 gets ahead of its start. ffmpeg writes
+// into the head of a copy that a player has to leave out that many.
+const mp3Skip = 4096
 
 // Trimmer finishes a section that yt-dlp has already downloaded.
 //
@@ -54,34 +61,92 @@ func (t Trimmer) Trim(ctx context.Context, path string, section domain.TimeRange
 		return errors.New("ffmpeg could not finalize clipped file: output path is a directory")
 	}
 
+	if err := t.trim(ctx, path, info.Mode().Perm(), float64(section.End-section.Start)); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
+}
+
+func (t Trimmer) trim(ctx context.Context, path string, mode os.FileMode, length float64) error {
+	if isFLAC(path) {
+		return replaceFile(ctx, path, mode, func(out *os.File) (bool, error) {
+			changed, err := t.correctFLAC(ctx, path, out, length)
+			if err != nil {
+				return false, fmt.Errorf("the clip is saved, but its length could not be corrected: %w", err)
+			}
+			return changed, nil
+		})
+	}
+
 	video, err := t.hasVideo(ctx, path)
 	if err != nil {
 		return fmt.Errorf("ffprobe could not inspect clipped streams: %w", err)
 	}
-	// An attached thumbnail is left out of a file of sound: it counts as a video
-	// stream, which containers such as Ogg Opus do not accept.
-	stream, streams := "a:0", "0:a:0"
-	if video {
-		stream, streams = "V:0", "0"
-	}
-	start, err := t.clipStart(ctx, path, video, float64(section.End-section.Start))
+	was, err := t.span(ctx, path)
 	if err != nil {
 		return fmt.Errorf("ffprobe could not inspect clipped file: %w", err)
 	}
-	if start < trimSlack {
+	start, err := t.clipStart(ctx, path, video, was, length)
+	if err != nil {
+		return fmt.Errorf("ffprobe could not inspect clipped file: %w", err)
+	}
+	if start-(was.first-was.zero) < trimSlack {
 		return nil
 	}
+	if strings.EqualFold(filepath.Ext(path), ".mp3") && was.rate > 0 {
+		start -= mp3Skip / was.rate
+	}
 
+	return replaceFile(ctx, path, mode, func(out *os.File) (bool, error) {
+		picture := soundCover(path, video)
+		err := t.copyFrom(ctx, path, out.Name(), video, was, start, picture)
+		if err != nil && ctx.Err() == nil && len(picture.output) > 0 {
+			// The sound matters more than its cover.
+			err = t.copyFrom(ctx, path, out.Name(), video, was, start, cover{})
+		}
+		return err == nil, err
+	})
+}
+
+// replaceFile puts a new file in the place of an old one in a single step, once it is
+// complete. Without a change or after an error the old one stays.
+func replaceFile(ctx context.Context, path string, mode os.FileMode, write func(out *os.File) (changed bool, err error)) error {
 	temporary, err := temporaryTrimFile(path)
 	if err != nil {
 		return fmt.Errorf("ffmpeg could not create a temporary clip: %w", err)
 	}
-	temporaryPath := temporary.Name()
-	if err := temporary.Close(); err != nil {
-		_ = os.Remove(temporaryPath)
-		return fmt.Errorf("ffmpeg could not create a temporary clip: %w", err)
+	defer os.Remove(temporary.Name())
+	defer temporary.Close()
+
+	if changed, err := write(temporary); err != nil || !changed {
+		return err
 	}
-	defer os.Remove(temporaryPath)
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("ffmpeg could not finalize clipped file: %w", err)
+	}
+	if err := os.Chmod(temporary.Name(), mode); err != nil {
+		return fmt.Errorf("ffmpeg could not preserve clip permissions: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), path); err != nil {
+		return fmt.Errorf("ffmpeg could not replace clipped file: %w", err)
+	}
+	return nil
+}
+
+// copyFrom copies a file from start on, and makes sure that all of it arrived.
+func (t Trimmer) copyFrom(ctx context.Context, path, copied string, video bool, was span, start float64, picture cover) error {
+	// The cover of a sound file counts as a video stream, which containers such as
+	// Ogg do not accept. It comes along in its own way.
+	stream, streams := "a:0", "0:a:0"
+	if video {
+		stream, streams = "V:0", "0"
+	}
 
 	// Only sound is ever dropped. A picture already begins at a keyframe, and
 	// -ss can miss that one where pictures are stored in another order than they
@@ -90,46 +155,153 @@ func (t Trimmer) Trim(ctx context.Context, path string, section domain.TimeRange
 	// ffmpeg gives up on learning about a stream that is not there in the first
 	// seconds of a file, and then mixes up the order of its pictures. Sound can
 	// come in much earlier than that, so it is told to look further.
-	output, err := runFFmpeg(ctx, t.Binary, []string{
+	args := []string{
 		"-y",
 		"-hide_banner",
 		"-loglevel", "error",
 		"-analyzeduration", "1000M",
 		"-probesize", "100M",
 		"-i", path,
-		"-map", streams,
+	}
+	args = append(args, picture.input...)
+	args = append(args, "-map", streams)
+	args = append(args, picture.output...)
+	args = append(args,
 		"-c", "copy",
-		"-bsf:a", fmt.Sprintf("noise=drop='lt((pts+duration)*tb,%.3f)'", start),
+		"-bsf:a", fmt.Sprintf("noise=drop='lt((pts+duration)*tb,%.3f)'", start)+picture.filter,
 		"-avoid_negative_ts", "make_zero",
-		temporaryPath,
-	})
+		copied,
+	)
+	output, err := runFFmpeg(ctx, t.Binary, strings.NewReader(picture.tags), nil, args)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if detail := sanitize(string(output)); detail != "" {
 			return fmt.Errorf("ffmpeg could not finalize clipped file: %s: %w", detail, err)
 		}
 		return fmt.Errorf("ffmpeg could not finalize clipped file: %w", err)
 	}
+
 	// ffmpeg reports success for a file it had nothing to put into.
-	if _, err := t.firstPacket(ctx, temporaryPath, stream); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	if _, err := t.firstPacket(ctx, copied, stream); err != nil {
 		return fmt.Errorf("ffmpeg could not finalize clipped file: the copy cannot be read: %w", err)
 	}
-
-	if err := os.Chmod(temporaryPath, info.Mode().Perm()); err != nil {
-		return fmt.Errorf("ffmpeg could not preserve clip permissions: %w", err)
+	is, err := t.span(ctx, copied)
+	if err != nil {
+		return fmt.Errorf("ffmpeg could not finalize clipped file: the copy cannot be read: %w", err)
 	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("ffmpeg could not replace clipped file: %w", err)
+	if is.end-is.first < was.end-was.zero-start-trimSlack {
+		return errors.New("ffmpeg could not finalize clipped file: the copy is shorter than the clip")
 	}
 	return nil
 }
 
-// clipStart is where the clip begins, in seconds from the start of the file.
+// cover is how a copy of a sound file is told to keep the picture.
+type cover struct {
+	tags   string // for the standard input of ffmpeg
+	input  []string
+	output []string
+	filter string
+}
+
+func soundCover(path string, video bool) cover {
+	if video {
+		return cover{}
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".opus", ".ogg", ".oga":
+		picture := oggPicture(path)
+		if picture == "" {
+			return cover{}
+		}
+		return cover{
+			tags:   ";FFMETADATA1\n" + pictureTag + "=" + tagEscapes.Replace(picture) + "\n",
+			input:  []string{"-f", "ffmetadata", "-i", "pipe:0"},
+			output: []string{"-map_metadata:s:a:0", "0:s:a:0", "-map_metadata:g", "1:g"},
+		}
+	case ".mp3", ".m4a":
+		// A picture is there from zero on, so the sound has to be moved there first.
+		return cover{output: []string{"-map", "0:v?"}, filter: ",setts=ts=TS-STARTPTS"}
+	}
+	return cover{}
+}
+
+// tagEscapes marks what has a meaning of its own in a file of tags.
+var tagEscapes = strings.NewReplacer(`\`, `\\`, "=", `\=`, ";", `\;`, "#", `\#`, "\n", "\\\n")
+
+const (
+	opusTags   = "OpusTags"
+	vorbisTags = "\x03vorbis"
+	pictureTag = "METADATA_BLOCK_PICTURE"
+	// mostTags is far more than a file with a cover has.
+	mostTags = 64 << 20
+)
+
+// oggPicture is the cover of an Ogg file as it is written in there, or nothing.
+//
+// ffmpeg takes the tag for a stream of video when it reads one, and has no way to
+// write that stream back.
+func oggPicture(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+
+	// The tags are the second packet. A page lists the sizes of what is in it, and
+	// a size of 255 says that the packet goes on.
+	reader := bufio.NewReader(io.LimitReader(file, mostTags))
+	var tags []byte
+	for packet := 0; packet < 2; {
+		page := make([]byte, 27)
+		if _, err := io.ReadFull(reader, page); err != nil || string(page[:4]) != "OggS" {
+			return ""
+		}
+		sizes := make([]byte, page[26])
+		if _, err := io.ReadFull(reader, sizes); err != nil {
+			return ""
+		}
+		for _, size := range sizes {
+			part := make([]byte, size)
+			if _, err := io.ReadFull(reader, part); err != nil {
+				return ""
+			}
+			if packet == 1 {
+				tags = append(tags, part...)
+			}
+			if size < 255 {
+				packet++
+			}
+		}
+	}
+
+	return pictureOf(bytes.TrimPrefix(bytes.TrimPrefix(tags, []byte(opusTags)), []byte(vorbisTags)))
+}
+
+// pictureOf goes through a list of tags. Each has its length in front of it.
+func pictureOf(tags []byte) string {
+	next := func() string {
+		if len(tags) < 4 || uint64(binary.LittleEndian.Uint32(tags)) > uint64(len(tags)-4) {
+			tags = nil
+			return ""
+		}
+		end := 4 + int(binary.LittleEndian.Uint32(tags))
+		text := string(tags[4:end])
+		tags = tags[end:]
+		return text
+	}
+	next() // The name of the encoder. The number of tags comes after it.
+	if len(tags) < 4 {
+		return ""
+	}
+	for tags = tags[4:]; len(tags) > 0; {
+		if name, value, _ := strings.Cut(next(), "="); strings.EqualFold(name, pictureTag) {
+			return value
+		}
+	}
+	return ""
+}
+
+// clipStart is where the clip begins on the clock ffmpeg gives the file, in
+// seconds.
 //
 // The end is the point known to be right, so the start asked for is counted back
 // from it. A decoder can need a packet or two before the sound is right, so the
@@ -141,22 +313,18 @@ func (t Trimmer) Trim(ctx context.Context, path string, section domain.TimeRange
 // keyframe has nothing to go with. An MP4 cut straight from the site hides those
 // pictures by giving them negative timestamps, and is exact as it is. Where the
 // picture comes in later than the start, the video itself opens with sound.
-func (t Trimmer) clipStart(ctx context.Context, path string, video bool, length float64) (float64, error) {
-	zero, end, err := t.span(ctx, path)
-	if err != nil {
-		return 0, err
-	}
-	asked := end - length
+func (t Trimmer) clipStart(ctx context.Context, path string, video bool, whole span, length float64) (float64, error) {
+	asked := whole.end - length
 	if video {
 		picture, err := t.firstPacket(ctx, path, "V:0")
 		if err != nil {
 			return 0, err
 		}
 		if picture < asked+trimSlack {
-			return picture - zero, nil
+			return picture - whole.zero, nil
 		}
 	}
-	return asked - zero - trimSlack, nil
+	return asked - whole.zero - trimSlack, nil
 }
 
 // firstPacket is the timestamp a stream begins with.
@@ -179,21 +347,32 @@ func (t Trimmer) firstPacket(ctx context.Context, path, stream string) (float64,
 	return start, nil
 }
 
-// span is the timestamp ffmpeg counts a file from, and the one it ends at. The
-// end is taken from the packets: the duration a file reports includes the time
-// before its first timestamp in some containers and not in others.
-func (t Trimmer) span(ctx context.Context, path string) (zero, end float64, err error) {
+// span is where a file lies on its own clock, in seconds.
+type span struct {
+	// zero is the start the file reports, which ffmpeg counts from.
+	zero float64
+	// first is where it does begin. An Ogg that was cut out of a longer one has up
+	// to a page of sound ahead of zero, and a player plays that too.
+	first float64
+	end   float64
+	rate  float64 // samples of sound in a second
+}
+
+// span reads the packets. The duration a file reports includes the time before its
+// first timestamp in some containers and not in others.
+func (t Trimmer) span(ctx context.Context, path string) (span, error) {
 	output, err := runFFProbe(ctx, t.probeBinary(), []string{
 		"-v", "error",
-		"-show_entries", "format=start_time:packet=pts_time,duration_time",
+		"-show_entries", "format=start_time:packet=pts_time,duration_time,flags:stream=sample_rate",
 		"-of", "csv",
 		path,
 	})
 	if err != nil {
-		return 0, 0, err
+		return span{}, err
 	}
 
-	end = math.Inf(-1)
+	var zero, rate float64
+	first, end := math.Inf(1), math.Inf(-1)
 	for _, line := range strings.Fields(string(output)) {
 		fields := strings.Split(line, ",")
 		if len(fields) < 2 {
@@ -207,16 +386,22 @@ func (t Trimmer) span(ctx context.Context, path string) (zero, end float64, err 
 		switch {
 		case fields[0] == "format":
 			zero = at
+		case fields[0] == "stream":
+			rate = at
 		case fields[0] == "packet" && len(fields) > 2:
 			// The last packet may not say how long it is.
 			lasting, _ := strconv.ParseFloat(fields[2], 64)
 			end = max(end, at+lasting)
+			// An MP4 marks what it has and does not play.
+			if len(fields) < 4 || !strings.Contains(fields[3], "D") {
+				first = min(first, at)
+			}
 		}
 	}
 	if math.IsInf(end, -1) {
-		return 0, 0, errors.New("the clip has nothing in it")
+		return span{}, errors.New("the clip has nothing in it")
 	}
-	return zero, end, nil
+	return span{zero: zero, first: min(zero, first), end: end, rate: rate}, nil
 }
 
 // hasVideo reports whether the file has a picture that moves. A thumbnail is
@@ -251,18 +436,24 @@ func temporaryTrimFile(path string) (*os.File, error) {
 	if extension == "" {
 		extension = ".mkv"
 	}
-	pattern := "." + filepath.Base(path) + ".caxxxd-trim-*" + extension
-	return os.CreateTemp(directory, pattern)
+	// The name of the clip has no room left for a longer one at times.
+	return os.CreateTemp(directory, ".caxxxd-trim-*"+extension)
 }
 
-func runFFmpeg(ctx context.Context, binary string, args []string) ([]byte, error) {
+// runFFmpeg returns what ffmpeg has to say. Its result goes there too unless out
+// takes it.
+func runFFmpeg(ctx context.Context, binary string, in io.Reader, out io.Writer, args []string) ([]byte, error) {
 	if binary == "" {
 		binary = "ffmpeg"
 	}
 
 	var output bytes.Buffer
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Stdin = in
 	cmd.Stdout = &output
+	if out != nil {
+		cmd.Stdout = out
+	}
 	cmd.Stderr = &output
 	process.ConfigureGroup(cmd)
 	cmd.WaitDelay = trimWaitGrace
