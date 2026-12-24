@@ -3,9 +3,11 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -181,6 +183,40 @@ func TestAStoppedQueueRemembersWhatHasFailed(t *testing.T) {
 				t.Fatalf("the end of the queue shows %v, want the two that failed before it was stopped", last)
 			}
 		})
+	}
+}
+
+func TestAListStoppedInAQueueStaysInIt(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(
+		pick("Link"), text(link), pick("Audio"), pick("MP3"), pick("Add to queue"),
+		pick("Queue"), pick("Start queue"), pick("Continue"), pick("Download another"), pick("Queue"), pick("Start queue"), pick("Quit"),
+	), func(o *app.Options) { o.Client.Runner, o.Downloader = playlistRunner{}, downloader })
+	s.prompter.autoSource = false
+	saved := func(position int) []ytdlp.RunEvent {
+		return []ytdlp.RunEvent{itemEvent(position, "Song", false), completedEvent(filepath.Join(s.outputDir, "Example EP [2001]", fmt.Sprintf("Song [%d] [MP3].mp3", position)))}
+	}
+	downloader.setScripts(append(saved(1), doneEvent(context.Canceled)), append(saved(2), doneEvent(context.Canceled)), append(saved(3), doneEvent(nil)))
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("Stopped", "1 unfinished download is in the queue again.", "Download complete")
+}
+
+func TestALinkThatFailedWaitsOnlyOnceInTheQueue(t *testing.T) {
+	const again = "https://media.example.test/again"
+	downloader := newFakeDownloader()
+	downloader.setScripts(failed("HTTP Error 503: Service Unavailable"), failed("unable to write data: [Errno 28] No space left on device"), failed("Video unavailable"))
+	replies := append(queueOf(again, "https://media.example.test/2", "https://media.example.test/3"), pick("Skip item and view queue"), pick("‹ Back"),
+		pick("Link"), text(again), pick("Audio"), pick("Opus"), pick("Add to queue"), pick("Queue"), pick("Start queue"), pick("Quit"))
+	s := newSession(t, script(replies...), func(o *app.Options) { o.Downloader = downloader })
+	s.prompter.autoSource = false
+	s.run()
+
+	s.requireScripted()
+	last := s.prompter.menus[len(s.prompter.menus)-1]
+	if lines := slices.DeleteFunc(last.labels, func(label string) bool { return !strings.Contains(label, " · ") }); len(lines) != 3 {
+		t.Fatalf("the end of the queue shows %v, want each of the three links once", lines)
 	}
 }
 

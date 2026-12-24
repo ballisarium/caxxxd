@@ -239,6 +239,7 @@ func (a *App) enqueue() error {
 			a.carryHint("In the queue already: " + item.title())
 			continue
 		}
+		a.forgetUnfinished(item)
 		a.queue = append(a.queue, item)
 	}
 	return nil
@@ -433,17 +434,37 @@ func (a *App) inBatch() bool {
 	return a.queueRunning && len(a.queue)+len(a.results) > 0
 }
 
-// noteResult keeps what became of the current download for the end of the queue.
+// noteResult keeps what became of the current download for the end of the queue. A list
+// that was stopped can have been gone on with since.
 func (a *App) noteResult(result queueResult) error {
-	if result.unfinished() {
+	if result.unfinished() || a.info.Playlist {
 		item, err := a.selection()
 		if err != nil {
 			return err
 		}
 		result.item = item
+		a.forgetUnfinished(item)
 	}
 	a.results = append(a.results, result)
 	return nil
+}
+
+// forgetUnfinished takes back that an item was not saved, because it waits again or has
+// another result by now. It reports whether there was one to forget.
+func (a *App) forgetUnfinished(item queuedDownload) bool {
+	before := len(a.results)
+	a.results = slices.DeleteFunc(a.results, func(result queueResult) bool { return result.unfinished() && result.item.same(item) })
+	return len(a.results) < before
+}
+
+// renoteList brings up to date what the queue has of a list that was stopped, after the
+// user has gone on with it.
+func (a *App) renoteList() error {
+	item, err := a.selection()
+	if err != nil || !a.forgetUnfinished(item) {
+		return err
+	}
+	return a.noteResult(a.playlistResult())
 }
 
 // resultCounts says how the downloads of the queue have ended so far.

@@ -27,6 +27,9 @@ func (a *App) endDone(ctx context.Context) (stage, error) {
 	}
 	a.queueRunning = false
 	if a.info.Playlist {
+		if err := a.renoteList(); err != nil {
+			return stageQueue, err
+		}
 		return a.reportPlaylist(ctx, false)
 	}
 	return a.reportSuccess(ctx)
@@ -105,10 +108,18 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 // and yt-dlp goes on from there the next time.
 func (a *App) endStopped(ctx context.Context) (stage, error) {
 	a.release()
-	queued := a.inBatch()
+	queued, fromQueue := a.inBatch(), a.queueRunning
 	a.queueRunning = false
 	a.playlist.stopped = true
 	if a.info.Playlist && !a.playlist.empty() {
+		// Whatever follows, the queue must not lose the rest of it.
+		note := a.renoteList
+		if fromQueue {
+			note = func() error { return a.noteResult(a.playlistResult()) }
+		}
+		if err := note(); err != nil {
+			return stageQueue, err
+		}
 		if len(a.playlist.files) > 0 {
 			a.recordHistory()
 		}
