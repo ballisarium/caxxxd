@@ -16,6 +16,8 @@ type begunFile struct {
 	name string
 	// before are the files of that name that were there when it was announced.
 	before map[string]os.FileInfo
+	// broken means that ffmpeg could not make the result out of it.
+	broken bool
 }
 
 func stem(path string) string { return strings.TrimSuffix(path, filepath.Ext(path)) }
@@ -43,7 +45,7 @@ func siblings(path string) map[string]os.FileInfo {
 }
 
 func (a *App) fileBegun(event ytdlp.Event) {
-	a.begun = append(a.begun, begunFile{event.FilePath, siblings(event.FilePath)})
+	a.begun = append(a.begun, begunFile{name: event.FilePath, before: siblings(event.FilePath)})
 }
 
 // fileFinished takes the last file off the list of those that are under way.
@@ -84,6 +86,18 @@ func (a *App) conversionBegun() {
 	}
 }
 
+// conversionFailed notes a file ffmpeg can do nothing with. A full disk or a folder that
+// takes no files says nothing about the file.
+func (a *App) conversionFailed(line string) {
+	if len(a.begun) == 0 || !reportsError(line) {
+		return
+	}
+	if failure, known := classify(line); known && failure.Category != FailureProcessing || a.noSpaceLeft() {
+		return
+	}
+	a.begun[len(a.begun)-1].broken = true
+}
+
 // settleUnfinished puts in order what a run has left of the items it did not finish. A
 // file that has the name of a result must be one: yt-dlp and caxxxd both take it for
 // that the next time. What yt-dlp can go on from stays. Another window can be saving the
@@ -96,8 +110,9 @@ func (a *App) settleUnfinished(began time.Time) {
 	request := a.request()
 	for _, item := range a.begun {
 		parts := ytdlp.UnfinishedFiles(item.name)
-		if a.options.Section != nil {
-			// ffmpeg cannot go on with a part of an item.
+		if a.options.Section != nil || item.broken {
+			// ffmpeg cannot go on with a part of an item. And yt-dlp would take what is
+			// broken for whole every time, also when the site has a good one by then.
 			for _, part := range parts {
 				_ = os.Remove(part)
 			}
@@ -108,6 +123,8 @@ func (a *App) settleUnfinished(began time.Time) {
 		for path, file := range siblings(item.name) {
 			extension := filepath.Ext(path)
 			switch {
+			case sameName(path, item.name) && !request.ResultIn(extension) && item.broken:
+				_ = os.Remove(path)
 			case sameName(path, item.name) && !request.ResultIn(extension):
 				a.kept = true
 				ytdlp.MarkSource(path, false)

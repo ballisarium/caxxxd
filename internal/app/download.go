@@ -523,6 +523,16 @@ func (s steps) note(event ytdlp.Event) {
 	}
 }
 
+// converting reports whether the result is being made out of what has arrived.
+func (s steps) converting() bool {
+	for step, open := range s {
+		if _, extra := extras[step]; open > 0 && !extra && !beforeDownload[step] {
+			return true
+		}
+	}
+	return false
+}
+
 // broken lists the steps that failed. harmless means that all of them are extras.
 func (s steps) broken() (notes []string, harmless bool) {
 	harmless = true
@@ -588,6 +598,9 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 			a.lost = a.lost || event.Lost
 			if a.info.Playlist {
 				a.playlist.hear(event.Log)
+			}
+			if runCtx.Err() == nil && work.converting() {
+				a.conversionFailed(event.Log)
 			}
 
 		default:

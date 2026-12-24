@@ -129,8 +129,8 @@ var reasons = []reason{
 		FailureNoFFmpeg, "Install it with brew install ffmpeg, then try again."},
 	{[]string{"no such option", "invalid postprocessor"},
 		FailureOldTool, "This version does not know an option caxxxd needs. Update it: brew upgrade yt-dlp"},
-	{[]string{"postprocessing:", "conversion failed", "merging formats"},
-		FailureProcessing, "The download arrived, but ffmpeg could not finish the file. The details say why. Another format may work."},
+	{[]string{"postprocessing:", "conversion failed", "merging formats", "unable to obtain file audio codec", "error opening input", "error opening output"},
+		FailureProcessing, "The download arrived, but ffmpeg could not finish the file. The details say why. Try again, or choose another format."},
 
 	{[]string{"not a bot", "captcha", "anti-bot"},
 		FailureRobot, "Wait a while, or choose your signed-in browser under Browser cookies."},

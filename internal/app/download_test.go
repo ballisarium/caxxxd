@@ -697,6 +697,20 @@ func TestTwoWindowsDoNotSaveOneFileAtOnce(t *testing.T) {
 	s.requireDrawn("Download complete")
 }
 
+func TestWhatFFmpegCannotReadIsLoadedAnew(t *testing.T) {
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(downloader))
+	name := ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventName, FilePath: filepath.Join(s.outputDir, "Song [77] [MP3].m4a")}}
+	downloader.setScript(name, stepEvent("started", "ExtractAudio"), logEvent("ERROR: WARNING: unable to obtain file audio codec with ffprobe"), doneEvent(errors.New("exit status 1")))
+	downloader.meanwhile = func() { folderOf(t, s.outputDir, "Song [77] [MP3].m4a") }
+	s.run()
+
+	s.requireDrawn("Processing failed")
+	if left, _ := filepath.Glob(filepath.Join(s.outputDir, "*")); len(left) != 0 {
+		t.Fatalf("the next try would start from %v again", left)
+	}
+}
+
 func TestTheOldFileOfADownloadThatWasKilledIsNamed(t *testing.T) {
 	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(newFakeDownloader()))
 	folderOf(t, s.outputDir, "Song, as I call it [77] [MP3].mp3", "Song, as I call it [77] [MP3] (old).mp3")
