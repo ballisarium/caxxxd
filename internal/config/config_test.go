@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ballisarium/caxxxd/internal/config"
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -211,10 +212,16 @@ func TestSaveReportsUnwritableLocation(t *testing.T) {
 func TestTwoWindowsKeepEachOthersSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	first, second := config.NewStore(path), config.NewStore(path)
-	if err := errors.Join(
-		first.Update(func(stored *config.Config) { stored.CookieBrowser = "firefox" }),
-		second.Update(func(stored *config.Config) { stored.OutputDir = "/Volumes/Media" }),
-	); err != nil {
+	meanwhile := make(chan error, 1)
+	err := first.Update(func(stored *config.Config) {
+		// The first window has read the settings, and the second one saves its own now.
+		go func() {
+			meanwhile <- second.Update(func(stored *config.Config) { stored.OutputDir = "/Volumes/Media" })
+		}()
+		time.Sleep(100 * time.Millisecond)
+		stored.CookieBrowser = "firefox"
+	})
+	if err := errors.Join(err, <-meanwhile); err != nil {
 		t.Fatal(err)
 	}
 	if stored, err := first.Load(); err != nil || stored.CookieBrowser != "firefox" || stored.OutputDir != "/Volumes/Media" {

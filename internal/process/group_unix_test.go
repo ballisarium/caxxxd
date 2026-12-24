@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -42,16 +44,25 @@ func TestTerminateGroupRejectsUnstartedCommand(t *testing.T) {
 }
 
 func TestTerminateGroupStopsChildren(t *testing.T) {
-	script := filepath.Join(t.TempDir(), "spawner")
-	body := "#!/bin/sh\nsleep 30 &\nwait\n"
+	folder := t.TempDir()
+	script, childFile := filepath.Join(folder, "spawner"), filepath.Join(folder, "child")
+	body := "#!/bin/sh\nsleep 30 &\necho $! > \"$0.new\" && mv \"$0.new\" \"$1\"\nwait\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatalf("write script: %v", err)
 	}
 
-	cmd := exec.Command(script)
+	cmd := exec.Command(script, childFile)
 	process.ConfigureGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start: %v", err)
+	}
+	var child int
+	for deadline := time.Now().Add(5 * time.Second); child == 0; time.Sleep(5 * time.Millisecond) {
+		written, _ := os.ReadFile(childFile)
+		child, _ = strconv.Atoi(strings.TrimSpace(string(written)))
+		if time.Now().After(deadline) {
+			t.Fatal("the script did not start its child")
+		}
 	}
 
 	if err := process.TerminateGroup(cmd); err != nil {
@@ -66,5 +77,11 @@ func TestTerminateGroupStopsChildren(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		t.Fatal("process group survived SIGTERM")
+	}
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+			t.Fatal("the child goes on without its parent")
+		}
 	}
 }
