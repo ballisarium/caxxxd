@@ -48,6 +48,13 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	}
 
 	request := a.request()
+	if !a.reserve(request) {
+		return a.endFailed(ctx, explain(Failure{
+			Category: FailureElsewhere,
+			NextStep: "Wait until it is done there, then try again.",
+		}))
+	}
+	defer a.release()
 	// Every recording is one of its own, also of the same stream.
 	path, there := ytdlp.FinishedFile(request)
 	there = there && !a.recording()

@@ -169,6 +169,8 @@ type App struct {
 	covers []string
 	// litter is what came in place of a picture and is of no use to anyone.
 	litter []string
+	// reserved is the lock on the files that are being saved.
+	reserved *os.File
 	// compared are the videos of a list that are there already, by their place in it.
 	compared map[int]string
 	// inner are the files the lists in a list have already.

@@ -94,7 +94,7 @@ func sweep(folder string) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, ".caxxxd-subtitles-") && !strings.HasPrefix(name, ".caxxxd-cover-") &&
-			!strings.HasPrefix(name, "caxxxd-key-") && !strings.HasPrefix(name, "caxxxd-cover-") &&
+			!strings.HasPrefix(name, "caxxxd-key-") && !strings.HasPrefix(name, "caxxxd-cover-") && !strings.HasPrefix(name, "caxxxd-saving-") &&
 			!(strings.HasPrefix(name, ".") && strings.Contains(name, ".caxxxd-trim-")) {
 			continue
 		}

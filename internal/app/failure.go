@@ -47,6 +47,7 @@ const (
 	FailureSilent          FailureCategory = "There are no words"
 	FailureNoCover         FailureCategory = "No cover was saved"
 	FailureStream          FailureCategory = "The browser stream is gone"
+	FailureElsewhere       FailureCategory = "Another window is saving this"
 	FailurePartial         FailureCategory = "Some items were not saved"
 	FailureNoItems         FailureCategory = "Nothing was saved"
 )
@@ -187,7 +188,7 @@ func (f Failure) signInHelps() bool {
 // passes reports whether the same link can work a little later.
 func (f Failure) passes() bool {
 	switch f.Category {
-	case FailureNetwork, FailureTooMany, FailureRobot, FailureNotStarted, FailureTool, FailureCookies:
+	case FailureNetwork, FailureTooMany, FailureRobot, FailureNotStarted, FailureTool, FailureCookies, FailureElsewhere:
 		return true
 	}
 	return false

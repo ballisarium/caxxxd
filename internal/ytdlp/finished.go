@@ -423,6 +423,16 @@ func (request DownloadRequest) converted() bool {
 		request.Mode == domain.MediaModeVideo && len(request.Streams) == 1 && !manualVideo(request)
 }
 
+// Makes names what the request puts on disk. Two requests with one name would write to
+// the same files.
+func (request DownloadRequest) Makes() string {
+	name, _, ok := request.nameEnd(request.itemID())
+	if !ok || request.Playlist {
+		name = fmt.Sprint(request.itemID(), outputTemplate(request), request.MaxHeight, request.VideoFormatID, request.AudioFormatID, request.MuxedFormatID)
+	}
+	return strings.Join([]string{request.OutputDir, request.Site, name}, "\n")
+}
+
 // ResultIn reports whether a file with this extension can be what was asked for, and not
 // just what it is made out of.
 func (request DownloadRequest) ResultIn(extension string) bool {

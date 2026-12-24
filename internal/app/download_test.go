@@ -663,6 +663,40 @@ func TestAPictureWithTheNameOfTheSongIsKept(t *testing.T) {
 	}
 }
 
+func TestTwoWindowsDoNotSaveOneFileAtOnce(t *testing.T) {
+	first := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(first))
+	second := func(choice string, more ...answer) (*session, *fakeDownloader) {
+		downloader := newFakeDownloader(doneEvent(errors.New("exit status 1")))
+		replies := append([]answer{text(link), pick("Audio"), pick(choice), pick("Download")}, more...)
+		return newSession(t, script(append(replies, pick("Quit"))...), withMetadata(downloader), func(o *app.Options) {
+			o.ConfigStore = s.store
+		}).run(), downloader
+	}
+	first.setScript(completedEvent(filepath.Join(s.outputDir, "Song [77] [MP3].mp3")), doneEvent(nil))
+	first.onStart = func([]string) {
+		same, downloader := second("MP3")
+		same.requireDrawn("Another window is saving this")
+		if downloader.runs != 0 {
+			t.Error("both windows write to the same file")
+		}
+		if _, downloader = second("Opus"); downloader.runs != 1 {
+			t.Error("another format has to wait as well")
+		}
+	}
+	s.prompter.onAsk = func() {
+		if first.runs == 0 {
+			return
+		}
+		// The first window shows its result now, and saves nothing any more.
+		if _, downloader := second("MP3", pick("Download again")); downloader.runs != 1 {
+			t.Error("the file cannot be saved again while its result is on the screen")
+		}
+	}
+	s.run()
+	s.requireDrawn("Download complete")
+}
+
 func TestTheOldFileOfADownloadThatWasKilledIsNamed(t *testing.T) {
 	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(newFakeDownloader()))
 	folderOf(t, s.outputDir, "Song, as I call it [77] [MP3].mp3", "Song, as I call it [77] [MP3] (old).mp3")

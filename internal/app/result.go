@@ -15,6 +15,7 @@ import (
 
 // endDone records what was saved and shows it, or goes on with the queue.
 func (a *App) endDone(ctx context.Context) (stage, error) {
+	a.release()
 	a.recordHistory()
 	if a.inBatch() {
 		result := queueResult{state: resultSaved, label: a.completedLabel(), detail: "saved", path: a.resultPath()}
@@ -49,6 +50,7 @@ func (a *App) playlistResult() queueResult {
 // endThere is a download that would only make a file that exists. yt-dlp would
 // write its tags over the ones the owner may have changed.
 func (a *App) endThere(ctx context.Context, path string) (stage, error) {
+	a.release()
 	a.completedPath = path
 	if a.inBatch() {
 		return a.nextInQueue(ctx, queueResult{state: resultThere, label: a.completedLabel(), detail: "already there", path: path})
@@ -102,6 +104,7 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 // endStopped is a download the user stopped. What has arrived stays where it is,
 // and yt-dlp goes on from there the next time.
 func (a *App) endStopped(ctx context.Context) (stage, error) {
+	a.release()
 	queued := a.inBatch()
 	a.queueRunning = false
 	a.playlist.stopped = true
@@ -146,6 +149,7 @@ func (a *App) requeue() (stage, error) {
 // endFailed explains what went wrong. A queue goes on when the reason lies with
 // the item, and stops when the next one would fail the same way.
 func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
+	a.release()
 	failure := a.explain(err)
 	if a.inBatch() && !failure.stopsQueue() {
 		return a.nextInQueue(ctx, a.failedResult(failure))

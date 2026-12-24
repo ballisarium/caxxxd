@@ -188,6 +188,7 @@ fails does not hold up the others: at the end every item is listed with its file
 the reason, and the unfinished ones can be tried again. what can still be saved goes
 back to the queue when you leave that screen. a full disk stops the queue. cancelling
 a download holds the rest. the same link with the same settings is not added twice.
+two windows can download at the same time, but not the same file.
 the queue is held only in memory; caxxxd asks before it quits with items waiting.
 source addresses are not saved.
 
