@@ -49,6 +49,8 @@ const (
 	// stageResult is the finished download on the same screen as its progress. It
 	// is a way out of a playlist saved in part, never a step of its own.
 	stageResult
+	// stageBatch goes on with the next of several links.
+	stageBatch
 )
 
 // stepTitles are the steps the status bar counts. Several stages share one
@@ -58,7 +60,7 @@ var stepTitles = []string{"Link", "Media", "Format", "Review", "Download"}
 // stepOf maps a stage onto its step number.
 func stepOf(current stage) int {
 	switch current {
-	case stageLink, stageBrowserPage, stageCapture:
+	case stageLink, stageBrowserPage, stageCapture, stageBatch:
 		return 1
 	case stageMode:
 		return 2
@@ -151,6 +153,11 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.changeCookies()
 	case stageLink:
 		return a.askLink(ctx)
+	case stageBatch:
+		if len(a.batch) == 0 {
+			return stageLink, nil
+		}
+		return a.openText(ctx, strings.Join(a.batch, " "), stageLink)
 	case stageRange:
 		return a.askRange()
 	case stageRangeStart:
@@ -205,8 +212,8 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 	// link again.
 	typed, err := a.prompt.Text(
 		"Paste a media URL",
-		"One item or a playlist · Browser cookies: "+browser,
-		a.url,
+		"One item, a playlist, or several links · Browser cookies: "+browser,
+		a.typedLinks(),
 	)
 	if errors.Is(err, ErrBack) {
 		a.resetForNextDownload()
@@ -231,6 +238,7 @@ func (a *App) openText(ctx context.Context, text string, back stage) (stage, err
 		a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
 		return back, nil
 	case 1:
+		a.batch = nil
 		a.screen(stageLink)
 		return a.openLink(ctx, links[0])
 	default:
@@ -247,8 +255,9 @@ func (a *App) openLink(ctx context.Context, link string) (stage, error) {
 	return a.fetchMetadata(ctx)
 }
 
-// fetchMetadata asks yt-dlp what the link actually is.
-func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
+// resolve asks yt-dlp what the link is, and takes the answer for the current item. An
+// error that is explained is about the link, and any other ends the session.
+func (a *App) resolve(ctx context.Context) (outcome, error) {
 	// What went wrong with an earlier item says nothing about this one.
 	a.logs = nil
 
@@ -273,38 +282,21 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		}
 		info, err = client.Fetch(runCtx, a.url)
 	}) {
-		// The link was not refused, so it stays for another try.
-		a.carryHint("Stopped. Press Enter to ask again, or paste another link.")
-		if a.capture != nil {
-			return stageCapture, nil
-		}
-		return stageLink, nil
+		return outcomeCancelled, context.Canceled
 	}
-	if ctx.Err() != nil {
-		return stageLink, ctx.Err()
-	}
-	if !ready {
+	switch {
+	case ctx.Err() != nil:
+		return outcomeFailed, ctx.Err()
+	case !ready:
 		spinner.Stop()
 		if err := a.askForTools(ctx); err != nil {
-			return stageLink, err
+			return outcomeFailed, err
 		}
 		a.screen(a.current)
-		return a.fetchMetadata(ctx)
-	}
-
-	if err != nil {
+		return a.resolve(ctx)
+	case err != nil:
 		spinner.Fail("That link did not resolve")
-		// The rejected URL is not a loaded item. Do not offer it as the next
-		// answer when the user chooses to try another link.
-		a.url = ""
-		if a.capture != nil {
-			return a.reportFailure(classifyMetadataError(err),
-				recovery{"Choose another stream", "refresh the page or select another resource", stageCapture})
-		}
-		return a.reportFailure(classifyMetadataError(err),
-			recovery{"Try another link", "start again from the URL", stageLink},
-			recovery{"Choose a source", "try browser capture or another source", stageSource},
-		)
+		return outcomeFailed, explain(classifyMetadataError(err))
 	}
 
 	if info.Duration <= 0 {
@@ -315,11 +307,11 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	if a.options.Section != nil {
 		if info.Playlist {
 			spinner.Fail("That is a playlist")
-			return stageLink, errors.New("--section is for a single item, and this link is a playlist")
+			return outcomeFailed, errors.New("--section is for a single item, and this link is a playlist")
 		}
 		if err := a.options.Section.ValidateDuration(info.Duration); err != nil {
 			spinner.Fail("That time range is not valid")
-			return stageLink, fmt.Errorf("invalid --section %q: %w", a.options.Section.String(), err)
+			return outcomeFailed, fmt.Errorf("invalid --section %q: %w", a.options.Section.String(), err)
 		}
 	}
 
@@ -327,10 +319,48 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	a.info = info
 	a.items = nil
 	a.clearManualSelection()
-	if previewOnly(info.Formats) {
+	return outcomeDone, nil
+}
+
+// fetchMetadata looks at a link that has just been given.
+func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
+	result, err := a.resolve(ctx)
+	var known *explained
+	switch {
+	case result == outcomeCancelled:
+		// The link was not refused, so it stays for another try.
+		a.carryHint("Stopped. Press Enter to ask again, or paste another link.")
+		if a.capture != nil {
+			return stageCapture, nil
+		}
+		return stageLink, nil
+	case errors.As(err, &known) && a.capture != nil:
+		a.url = ""
+		return a.reportFailure(known.failure,
+			recovery{"Choose another stream", "refresh the page or select another resource", stageCapture})
+	case errors.As(err, &known):
+		// The rejected URL is not a loaded item. Do not offer it as the next
+		// answer when the user chooses to try another link.
+		a.url = ""
+		ways := []recovery{
+			{"Try another link", "start again from the URL", stageLink},
+			{"Choose a source", "try browser capture or another source", stageSource},
+		}
+		if len(a.batch) > 0 {
+			ways = append([]recovery{{"Skip this link", "go on with the " + a.otherLinks(), stageBatch}}, ways...)
+		}
+		return a.reportFailure(known.failure, ways...)
+	case err != nil:
+		return stageLink, err
+	}
+
+	if len(a.batch) > 0 {
+		a.carryHint(fmt.Sprintf("%d links. What you choose here goes for all of them.", len(a.batch)+1))
+	}
+	if previewOnly(a.info.Formats) {
 		a.carry("Only a preview is available", previewReason)
 	}
-	if info.Live {
+	if a.info.Live {
 		a.carry("This is live right now",
 			"It is recorded from the moment the download starts until it ends. Ctrl+C stops earlier and saves what there is.")
 	}
@@ -528,7 +558,7 @@ func coverSize(cover ytdlp.Cover) string {
 // given with --section is chosen already, a playlist has no single timeline, and
 // one that is not known has nothing to check a time against.
 func (a *App) rangeOffered() bool {
-	return !a.sectionFixed && !a.info.Playlist && !a.info.Live &&
+	return !a.sectionFixed && len(a.batch) == 0 && !a.info.Playlist && !a.info.Live &&
 		a.mode != domain.MediaModeCover && knownDuration(a.info.Duration) &&
 		(a.options.Section != nil || !a.wholeOnly())
 }
@@ -714,8 +744,10 @@ func (a *App) askVideoQuality() (stage, error) {
 		for _, lines := range sizes[min(1, len(sizes)):] {
 			add(lines, strconv.Itoa(lines)+"p", a.qualityDetail(lines))
 		}
-		manual = len(choices)
-		choices = append(choices, Choice{Label: "Exact streams", Detail: "pick them from the full table"})
+		if len(a.batch) == 0 {
+			manual = len(choices)
+			choices = append(choices, Choice{Label: "Exact streams", Detail: "pick them from the full table"})
+		}
 	}
 	choices = append(choices, backChoice)
 
@@ -941,8 +973,8 @@ func conversionNote(source string, conversion ytdlp.Conversion) string {
 // askAudioFormat picks what the sound is written as.
 func (a *App) askAudioFormat() (stage, error) {
 	presets := domain.AudioPresets()
-	if a.info.Playlist || len(a.audioStreams()) < 2 {
-		// One stream is no choice, and the items of a playlist have their own.
+	if a.info.Playlist || len(a.batch) > 0 || len(a.audioStreams()) < 2 {
+		// One stream is no choice, and other items have their own.
 		presets = slices.DeleteFunc(presets, func(preset domain.AudioPreset) bool { return preset.Manual })
 	}
 	choices := make([]Choice, 0, len(presets)+1)
@@ -1104,11 +1136,13 @@ func (a *App) askReview() (stage, error) {
 	switch {
 	case a.info.Playlist:
 		download = "save every item with these settings"
+	case len(a.batch) > 0:
+		download = "save this one and " + a.otherLinks() + ", one after the other"
 	case a.recording():
 		download = "record until it ends or you press Ctrl+C"
 	}
 	rows := []row{
-		{Choice{Label: "Download", Detail: download, Acts: true}, goTo(stageDownload)},
+		{Choice{Label: "Download", Detail: download, Acts: true}, a.startDownload},
 		{Choice{Label: "Add to queue", Detail: "save this selection for a later download", Acts: true}, a.enqueueCurrent},
 	}
 	if a.rangeOffered() {
@@ -1207,6 +1241,10 @@ func (a *App) reviewFields() []ui.Field {
 			label = a.chosenLabel() + " items"
 		}
 		add("Playlist", label+" · saved in a folder of its own")
+	}
+
+	if len(a.batch) > 0 {
+		add("Also", a.otherLinks()+" with the same settings")
 	}
 
 	whole := a.options.Section == nil

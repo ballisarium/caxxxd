@@ -73,18 +73,12 @@ func TestParseArgsRejectsInvalidSectionBeforeStarting(t *testing.T) {
 	}
 }
 
-func TestParseArgsRejectsMultipleURLs(t *testing.T) {
+func TestParseArgsAcceptsSeveralURLs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
-	_, _, _, done, err := parseArgs([]string{"https://a.test/1", "https://b.test/2"}, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("two URLs must be rejected")
-	}
-	if !done {
-		t.Fatal("a rejected invocation must not start the interface")
-	}
-	if !strings.Contains(stderr.String(), "one item at a time") {
-		t.Fatalf("stderr = %q, want an explanation", stderr.String())
+	links, _, _, done, err := parseArgs([]string{"https://a.test/1", "https://b.test/2"}, &stdout, &stderr)
+	if err != nil || done || links != "https://a.test/1 https://b.test/2" {
+		t.Fatalf("parseArgs = (%q, %t, %v), want both links", links, done, err)
 	}
 }
 
@@ -113,7 +107,7 @@ func TestParseArgsPrintsHelpOnStdout(t *testing.T) {
 
 	for _, want := range []string{
 		"caxxxd — a friendly yt-dlp terminal interface",
-		"caxxxd [--cookies] [--section START-END] [URL]",
+		"caxxxd [--cookies] [--section START-END] [URL ...]",
 		"yt-dlp",
 		"ffmpeg",
 	} {

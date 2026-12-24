@@ -24,6 +24,7 @@ func TestLinksAreFoundInWhatWasPasted(t *testing.T) {
 		{"//example.test/x", []string{"https://example.test/x"}},
 		{"https://пример.рф/видео", []string{"https://пример.рф/видео"}},
 		{link + "\n" + link + "&b=2\n" + link, []string{link, link + "&b=2"}},
+		{"youtu.be/a\nhttps://b.test/1, vimeo.com/2", []string{"https://youtu.be/a", "https://b.test/1", "https://vimeo.com/2"}},
 		{"never gonna give you up", nil},
 		{"~/Movies/film.mp4", nil},
 		{"someone@example.test", nil},

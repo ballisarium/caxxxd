@@ -33,6 +33,11 @@ var errNotDelivered = errors.New("no completed file was found")
 func (a *App) runDownload(ctx context.Context) (stage, error) {
 	a.logs = nil
 	a.failure = Failure{}
+	if a.unread {
+		if next, ready, err := a.readQueued(ctx); !ready {
+			return next, err
+		}
+	}
 	if stopped, err := a.prepareCapture(ctx); stopped {
 		a.queueRunning = false
 		return stageReview, ctx.Err()

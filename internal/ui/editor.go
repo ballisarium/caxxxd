@@ -22,7 +22,7 @@ import (
 //
 // Paste arrives in one piece rather than character by character, which is what
 // keeps a pasted URL from being read as a line of separate keystrokes. A line
-// break in it confirms, like Enter.
+// break at the end of it confirms, like Enter, and one inside it becomes a space.
 func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) {
 	// Editing in place needs both halves of the terminal: keys to read, and a
 	// screen to draw the line back onto. With either one redirected, the
@@ -67,6 +67,7 @@ func (c *Console) ReadLine(in *os.File, prompt, initial string) (string, error) 
 
 // edit draws the field and follows the keys until the line is confirmed.
 func (c *Console) edit(keys *promptKeys, prompt string, line *field) error {
+	broken := false
 	for changed := true; ; {
 		if c.resized() {
 			c.relayout(oneLine)
@@ -84,11 +85,20 @@ func (c *Console) edit(keys *promptKeys, prompt string, line *field) error {
 			if key, err = keys.next(); err != nil {
 				break
 			}
-			if key == '\r' || key == '\n' {
+			lineBreak := key == '\r' || key == '\n'
+			switch {
+			case lineBreak && !keys.pasting, key == keyPasteEnd && broken:
 				return nil
-			}
-			if keys.pasting && (key < 0 || unicode.IsControl(key)) {
+			case lineBreak:
+				broken = true
 				continue
+			case keys.pasting && (key < 0 || unicode.IsControl(key)):
+				continue
+			case broken:
+				broken = false
+				if err = line.press(' '); err != nil {
+					break
+				}
 			}
 			err = line.press(key)
 		}

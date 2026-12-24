@@ -418,3 +418,16 @@ func TestBracketedPasteIsTurnedOffOnTheWayOut(t *testing.T) {
 	}
 	t.Fatalf("bracketed paste was left enabled:\n%q", run.output())
 }
+
+func TestAPasteOfSeveralLinesStaysInTheField(t *testing.T) {
+	run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+		return console.ReadLine(in, "> ", "")
+	})
+	run.waitFor("Confirm")
+	run.send("\x1b[200~https://a.test/1\r\nhttps://b.test/2\x1b[201~")
+	run.waitFor("https://b.test/2")
+	line, err := run.finish()
+	if err != nil || line != "https://a.test/1 https://b.test/2" {
+		t.Fatalf("the field returned (%q, %v), want both lines", line, err)
+	}
+}

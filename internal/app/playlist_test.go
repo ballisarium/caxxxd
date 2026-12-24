@@ -276,8 +276,10 @@ func TestAQueuedPlaylistIsFollowedByTheNextItem(t *testing.T) {
 			doneEvent(nil),
 		},
 	)
-	add := []answer{pick("Media URL"), text(link), pick("Audio"), pick("Opus"), pick("Add to queue")}
-	s := newSession(t, script(append(append(add, add...), pick("Queue"), pick("Start queue"), pick("Quit"))...), func(o *app.Options) {
+	add := func(link string) []answer {
+		return []answer{pick("Media URL"), text(link), pick("Audio"), pick("Opus"), pick("Add to queue")}
+	}
+	s := newSession(t, script(append(append(add(link), add(link+"&other=1")...), pick("Queue"), pick("Start queue"), pick("Quit"))...), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}
 		o.Downloader = downloader
 	})

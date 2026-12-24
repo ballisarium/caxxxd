@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -141,7 +142,9 @@ func (capture *managedCapture) Close() error {
 }
 
 type queuedDownload struct {
-	url            string
+	url string
+	// unread is a link nobody has looked at yet: its info is empty.
+	unread         bool
 	info           ytdlp.MediaInfo
 	mode           domain.MediaMode
 	maxHeight      int
@@ -170,6 +173,7 @@ func (a *App) selection() (queuedDownload, error) {
 	}
 	return queuedDownload{
 		url:            a.url,
+		unread:         a.unread,
 		info:           cloneMediaInfo(a.info),
 		mode:           a.mode,
 		maxHeight:      a.maxHeight,
@@ -194,13 +198,12 @@ func (a *App) enqueueCurrent() (stage, error) {
 	if a.url == "" {
 		return a.currentQueueSource(), errors.New("cannot queue an item without a media URL")
 	}
-	item, err := a.selection()
-	if err != nil {
+	if err := a.enqueue(); err != nil {
 		return a.currentQueueSource(), err
 	}
-	a.queue = append(a.queue, item)
 
 	a.url = ""
+	a.batch, a.unread = nil, false
 	a.info = ytdlp.MediaInfo{}
 	a.captureConfig = ""
 	a.captureID = 0
@@ -213,6 +216,38 @@ func (a *App) enqueueCurrent() (stage, error) {
 		a.options.Section = nil
 	}
 	return a.currentQueueSource(), nil
+}
+
+// enqueue adds what is reviewed to the queue, and the other links of its batch.
+func (a *App) enqueue() error {
+	item, err := a.selection()
+	if err != nil {
+		return err
+	}
+	items := []queuedDownload{item}
+	for _, link := range a.batch {
+		other := item
+		other.url, other.info, other.unread = link, ytdlp.MediaInfo{}, true
+		items = append(items, other)
+	}
+	for _, item := range items {
+		if slices.ContainsFunc(a.queue, item.same) {
+			a.carryHint("In the queue already: " + item.title())
+			continue
+		}
+		a.queue = append(a.queue, item)
+	}
+	return nil
+}
+
+// same reports whether another entry would make the same file.
+func (q queuedDownload) same(other queuedDownload) bool {
+	if q.capture != nil || other.capture != nil {
+		return false
+	}
+	q.info, other.info = ytdlp.MediaInfo{}, ytdlp.MediaInfo{}
+	q.unread, other.unread = false, false
+	return reflect.DeepEqual(q, other)
 }
 
 func (a *App) retainCurrentCapture() (*managedCapture, error) {
@@ -264,7 +299,7 @@ func (a *App) askQueue() (stage, error) {
 		itemStart := len(choices)
 		for index, item := range a.queue {
 			choices = append(choices, Choice{
-				Label:  fmt.Sprintf("%d · %s", index+1, queueTitle(item.info)),
+				Label:  fmt.Sprintf("%d · %s", index+1, item.title()),
 				Detail: queueDescription(item),
 			})
 		}
@@ -327,7 +362,7 @@ func (a *App) startNextQueued() (stage, error) {
 		a.carry("Browser cleanup failed", err.Error())
 	}
 
-	a.url = item.url
+	a.url, a.unread, a.batch = item.url, item.unread, nil
 	a.info = cloneMediaInfo(item.info)
 	a.mode = item.mode
 	a.maxHeight = item.maxHeight
@@ -528,12 +563,17 @@ func cloneTimeRange(section *domain.TimeRange) *domain.TimeRange {
 	return &copy
 }
 
-func queueTitle(info ytdlp.MediaInfo) string {
-	title := strings.TrimSpace(info.Title)
-	if title == "" {
+// title is what an entry is called: by its link until somebody has looked at it.
+func (q queuedDownload) title() string {
+	title := strings.TrimSpace(q.info.Title)
+	switch {
+	case title != "":
+		return title
+	case q.unread:
+		return linkLabel(q.url)
+	default:
 		return "Untitled media"
 	}
-	return title
 }
 
 func queueDescription(item queuedDownload) string {
@@ -579,7 +619,7 @@ func queueModeLabel(mode domain.MediaMode) string {
 }
 
 func queueFields(item queuedDownload, home string) []ui.Field {
-	fields := []ui.Field{{Label: "Title", Value: item.info.Title}, {Label: "Selection", Value: queueDescription(item)}}
+	fields := []ui.Field{{Label: "Title", Value: item.title()}, {Label: "Selection", Value: queueDescription(item)}}
 	if item.outputDir != "" {
 		fields = append(fields, ui.Field{Label: "Folder", Value: collapseHome(item.outputDir, home)})
 	}

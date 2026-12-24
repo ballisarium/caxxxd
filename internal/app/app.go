@@ -112,6 +112,10 @@ type App struct {
 
 	url  string
 	info ytdlp.MediaInfo
+	// batch are the links that were given together with this one and get the same
+	// settings, and unread says that nobody has looked yet at what this one is.
+	batch  []string
+	unread bool
 
 	sectionFixed bool
 	rangeDraft   domain.TimeRange
@@ -588,6 +592,7 @@ func (a *App) resetForNextDownload() {
 	}
 	a.info = ytdlp.MediaInfo{}
 	a.url = ""
+	a.batch, a.unread = nil, false
 	a.initialURL = ""
 	if !a.sectionFixed {
 		a.options.Section = nil

@@ -76,7 +76,9 @@ func (a *App) entries() []ytdlp.Entry {
 
 // itemsOffered reports whether a part of the list can be chosen. yt-dlp would apply
 // the numbers to each list inside the list as well.
-func (a *App) itemsOffered() bool { return a.info.Playlist && !a.info.Nested && a.info.Items > 1 }
+func (a *App) itemsOffered() bool {
+	return a.info.Playlist && !a.info.Nested && a.info.Items > 1 && len(a.batch) == 0
+}
 
 // chosenLabel says how much of the list is going to be downloaded.
 func (a *App) chosenLabel() string {

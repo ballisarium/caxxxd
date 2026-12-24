@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,8 +30,10 @@ var version = "dev"
 const usage = `caxxxd — a friendly yt-dlp terminal interface
 
 Usage:
-  caxxxd [--cookies] [--section START-END] [URL]
+  caxxxd [--cookies] [--section START-END] [URL ...]
   caxxxd --version
+
+Several links get the same settings and are downloaded one after the other.
 
 Options:
   --cookies            choose or disable remembered local browser cookies
@@ -40,9 +43,6 @@ Required tools:
   yt-dlp
   ffmpeg
 `
-
-// errTooManyURLs is returned when more than one item is requested at once.
-var errTooManyURLs = errors.New("caxxxd downloads one item at a time")
 
 func main() {
 	initialURL, section, cookies, done, err := parseArgs(os.Args[1:], os.Stdout, os.Stderr)
@@ -109,15 +109,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 		section = &parsed
 	}
 
-	switch flags.NArg() {
-	case 0:
-		return "", section, cookies, false, nil
-	case 1:
-		return flags.Arg(0), section, cookies, false, nil
-	default:
-		fmt.Fprintf(stderr, "caxxxd: %v\n\n%s", errTooManyURLs, usage)
-		return "", nil, false, true, errTooManyURLs
-	}
+	return strings.Join(flags.Args(), " "), section, cookies, false, nil
 }
 
 // signalError says that caxxxd was told to end, as a closed window does.

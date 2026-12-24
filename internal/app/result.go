@@ -100,7 +100,7 @@ func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 	failure := a.explain(err)
 	if a.inBatch() && !failure.stopsQueue() {
 		return a.nextInQueue(ctx, queueResult{
-			state: resultFailed, label: queueTitle(a.info), detail: lowerFirst(string(failure.Category)), failure: failure,
+			state: resultFailed, label: (queuedDownload{url: a.url, unread: a.unread, info: a.info}).title(), detail: lowerFirst(string(failure.Category)), failure: failure,
 		})
 	}
 
