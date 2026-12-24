@@ -142,6 +142,8 @@ type App struct {
 	refused string
 	// covers are the pictures the last run saved as files.
 	covers []string
+	// litter is what came in place of a picture and is of no use to anyone.
+	litter []string
 	// notes are what went wrong without spoiling the result, and replace says that
 	// a file that is there already may go.
 	notes         []string

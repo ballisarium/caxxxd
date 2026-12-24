@@ -655,6 +655,42 @@ func TestABrokenCoverDoesNotSpoilTheSound(t *testing.T) {
 	sound.requireNotDrawn("Download complete")
 }
 
+func TestABrokenCoverLeavesNothingNextToTheSong(t *testing.T) {
+	folder := t.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(folder, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	mine := file("Song [77] [M4A].temp.txt", "my own notes")
+	song, picture, half := "Song [77] [M4A].m4a", "Song [77] [M4A].jpg", "Song [77] [M4A].temp.m4a"
+	downloader := newFakeDownloader(
+		stepEvent("started", "EmbedThumbnail"),
+		ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventCover, FilePath: filepath.Join(folder, picture)}},
+		completedEvent(filepath.Join(folder, song)), doneEvent(errors.New("exit status 1")),
+	)
+	downloader.onStart = func([]string) {
+		file(song, "sound")
+		file(picture, "<html>Not found</html>")
+		file(half, "")
+	}
+	s := newSession(t, script(text(link), pick("Audio"), pick("M4A"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner = stubRunner{payload: []byte(`{"id":"77","title":"Song","extractor_key":"Youtube","duration":30,
+			"thumbnails":[{"id":"0","url":"https://example.test/x.jpg","width":500,"height":500}],
+			"formats":[{"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128}]}`)}
+		o.Downloader = downloader
+	}).run()
+
+	s.requireDrawn("Download complete", "The cover did not load, so the file has none.")
+	s.requireNotDrawn("The cover could not be added.")
+	left, err := os.ReadDir(folder)
+	if err != nil || len(left) != 2 || left[0].Name() != song || !strings.HasSuffix(mine, left[1].Name()) {
+		t.Fatalf("the folder holds %v (%v), want the song and what was there before", left, err)
+	}
+}
+
 func TestAFailedConversionOnAFullDiskIsNotBlamedOnFfmpeg(t *testing.T) {
 	downloader := newFakeDownloader(logEvent("ERROR: Postprocessing: Conversion failed!"), doneEvent(errors.New("exit status 1")))
 	s := newSession(t, script(videoPath(pick("Quit"))...), func(o *app.Options) {
@@ -662,6 +698,16 @@ func TestAFailedConversionOnAFullDiskIsNotBlamedOnFfmpeg(t *testing.T) {
 		o.FreeSpace = func(string) (int64, error) { return 1 << 20, nil }
 	}).run()
 	s.requireDrawn("Not enough disk space")
+}
+
+func TestTheReviewSaysWhenTheDiskIsTooSmall(t *testing.T) {
+	review := func(free int64) *session {
+		return newSession(t, script(videoPath(pick("Quit"))...), func(o *app.Options) {
+			o.FreeSpace = func(string) (int64, error) { return free, nil }
+		}).run()
+	}
+	review(40<<20).requireDrawn("Space", "40.0 MiB free")
+	review(500 << 30).requireNotDrawn("GiB free")
 }
 
 func TestSeveralLanguagesAreSavedTogetherWithTheirTimes(t *testing.T) {

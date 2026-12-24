@@ -4,9 +4,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ballisarium/caxxxd/internal/ui"
 )
 
 // minimumSpace is what a disk needs to be of any use for a download.
@@ -40,6 +43,42 @@ func (a *App) expectedSize() int64 {
 		size += max(stream.FileSize, stream.ApproxFileSize)
 	}
 	return 2 * size
+}
+
+// spaceNote says before a download that the disk has no room for it, or nothing when
+// it has or the size is not known.
+func (a *App) spaceNote() string {
+	needed := a.expectedSize()
+	free, err := a.options.FreeSpace(a.outputDir)
+	switch {
+	case err != nil:
+		return ""
+	case needed > 0 && free < needed:
+		return "about " + ui.FormatBytes(needed) + " needed, " + ui.FormatBytes(free) + " free"
+	case free < minimumSpace:
+		return "only " + ui.FormatCounted(free) + " free"
+	}
+	return ""
+}
+
+// removeLeftovers takes away what yt-dlp leaves next to a file when it cannot put a
+// cover in: the thing that was no picture, and a copy it had only begun to write.
+// Nothing older than this run is touched.
+func (a *App) removeLeftovers(began time.Time) {
+	names := slices.Clone(a.litter)
+	for _, saved := range append([]string{a.completedPath}, a.playlist.files...) {
+		if extension := filepath.Ext(saved); extension != "" {
+			names = append(names, strings.TrimSuffix(saved, extension)+".temp"+extension)
+		}
+	}
+	for _, name := range names {
+		// Some disks keep the time in whole seconds.
+		file, err := os.Lstat(name)
+		if err == nil && file.Mode().IsRegular() && !file.ModTime().Before(began.Truncate(2*time.Second)) {
+			// It stays when it cannot be removed. That harms nothing but the order.
+			_ = os.Remove(name)
+		}
+	}
 }
 
 // abandoned is how old a temporary file has to be before it cannot belong to another

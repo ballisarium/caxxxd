@@ -52,7 +52,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		return a.endThere(ctx, path)
 	}
 
-	a.completedPath, a.others, a.covers, a.notes = "", nil, nil, nil
+	a.completedPath, a.others, a.covers, a.litter, a.notes = "", nil, nil, nil, nil
 	if !request.Playlist {
 		a.playlist = playlistRun{}
 	}
@@ -94,6 +94,7 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	a.console.Heading(a.info.Title, note)
 	began := time.Now()
 	result, err := a.stream(ctx, args)
+	a.removeLeftovers(began)
 	if result == outcomeCancelled && a.recording() && ctx.Err() == nil {
 		result, err = a.keepRecording(ctx, request, began)
 	} else if result == outcomeDone {
@@ -284,11 +285,16 @@ func (a *App) trimSection(ctx context.Context) (outcome, error) {
 	return outcomeDone, nil
 }
 
+const (
+	coverNotLoaded = "The cover did not load, so the file has none."
+	coverNotAdded  = "The cover could not be added."
+)
+
 // extras are the steps of yt-dlp that a file can do without. When one of them
 // fails, the sound and the picture are already complete.
 var extras = map[string]string{
-	"EmbedThumbnail":      "The cover could not be added.",
-	"ThumbnailsConvertor": "The cover could not be added.",
+	"EmbedThumbnail":      coverNotAdded,
+	"ThumbnailsConvertor": coverNotAdded,
 	"Metadata":            "The tags could not be written.",
 }
 
@@ -438,19 +444,24 @@ func (a *App) coverArrived(path string) {
 	switch {
 	case path == "" || !isPicture(path) && fileDelivered(path):
 		if a.info.Cover.Found && a.mode == domain.MediaModeAudio {
-			a.noteOnce("The cover did not load, so the file has none.")
+			a.noteOnce(coverNotLoaded)
+		}
+		if path != "" && a.mode == domain.MediaModeAudio {
+			a.litter = append(a.litter, path)
 		}
 	case a.mode == domain.MediaModeCover:
 		a.covers = append(a.covers, path)
 		a.playlist.got()
-	case a.cover == domain.CoverBoth:
+	case a.cover == domain.CoverBoth, fileDelivered(path):
+		// One that did not go into the file is still there, next to it.
 		a.covers = append(a.covers, path)
 	}
 }
 
 func (a *App) noteOnce(notes ...string) {
 	for _, note := range notes {
-		if !slices.Contains(a.notes, note) {
+		// A cover that did not load could not be added either.
+		if !slices.Contains(a.notes, note) && !(note == coverNotAdded && slices.Contains(a.notes, coverNotLoaded)) {
 			a.notes = append(a.notes, note)
 		}
 	}

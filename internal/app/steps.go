@@ -1304,6 +1304,7 @@ func (a *App) reviewFields() []ui.Field {
 		add("Part", part)
 	}
 	add("Destination", collapseHome(a.outputDir, a.options.Home))
+	add("Space", a.spaceNote())
 	return fields
 }
 
