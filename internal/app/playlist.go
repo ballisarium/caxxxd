@@ -40,7 +40,7 @@ type playlistRun struct {
 	streaming map[string]bool
 	// unlisted are the items of the lists in a list that have one of these. The list
 	// itself does not name them.
-	unlisted []ytdlp.Entry
+	unlisted []innerLost
 
 	previews map[string]bool
 	// stopped says that the user ended the last run before it was through.
@@ -147,13 +147,20 @@ func (r *playlistRun) got() {
 	if r.item.ID != "" && r.item.Site != "" {
 		r.done[ytdlp.ArchiveLine(r.item.Site, r.item.ID)] = true
 	}
-	r.unlisted = slices.DeleteFunc(r.unlisted, func(entry ytdlp.Entry) bool { return entry.ID == r.item.ID })
+	r.unlisted = slices.DeleteFunc(r.unlisted, func(item innerLost) bool { return item.list == r.item.List && item.id == r.item.ID })
+}
+
+// innerLost is an item without a file in one of the lists in a list. Another of them can
+// have the same item, with a file.
+type innerLost struct {
+	// list is empty when the item failed before yt-dlp said which one it is in.
+	list, id, title string
 }
 
 // lacks notes an item of a list in the list.
-func (r *playlistRun) lacks(id, title string) {
-	if r.nested && id != "" && !slices.ContainsFunc(r.unlisted, func(entry ytdlp.Entry) bool { return entry.ID == id }) {
-		r.unlisted = append(r.unlisted, ytdlp.Entry{Position: len(r.unlisted) + 1, ID: id, Title: title})
+func (r *playlistRun) lacks(lost innerLost) {
+	if r.nested && lost.id != "" && !slices.ContainsFunc(r.unlisted, func(other innerLost) bool { return other.list == lost.list && other.id == lost.id }) {
+		r.unlisted = append(r.unlisted, lost)
 	}
 }
 
@@ -196,7 +203,7 @@ const liveInList = "It is live right now. Open it by itself to record it."
 func (r *playlistRun) live(item ytdlp.Item) {
 	if r.streaming != nil {
 		r.streaming[item.ID] = true
-		r.lacks(item.ID, item.Title)
+		r.lacks(innerLost{item.List, item.ID, item.Title})
 	}
 }
 
@@ -212,10 +219,10 @@ func (r *playlistRun) hear(line string) {
 	case !reportsError(line) || r.trouble == nil:
 	case match != nil && match[1] != r.item.ID:
 		r.trouble[match[1]] = line
-		r.lacks(match[1], "")
+		r.lacks(innerLost{id: match[1]})
 	case match != nil || r.nested && r.item.ID != "":
 		r.trouble[r.item.ID] = line
-		r.lacks(r.item.ID, r.item.Title)
+		r.lacks(innerLost{r.item.List, r.item.ID, r.item.Title})
 	case r.item.Position > 0 && !r.nested:
 		r.troubleAt[r.item.Position] = line
 	}
@@ -242,12 +249,13 @@ const unexplained = "yt-dlp gave no reason"
 func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 	if r.nested {
 		lists := entries
-		entries = slices.Clone(r.unlisted)
-		for index := range entries {
-			at := slices.IndexFunc(lists, func(list ytdlp.Entry) bool { return list.ID == entries[index].ID })
-			if at >= 0 && entries[index].Title == "" {
-				entries[index].Title = lists[at].Title
+		entries = nil
+		for index, item := range r.unlisted {
+			at := slices.IndexFunc(lists, func(list ytdlp.Entry) bool { return list.ID == item.id })
+			if at >= 0 && item.title == "" {
+				item.title = lists[at].Title
 			}
+			entries = append(entries, ytdlp.Entry{Position: index + 1, ID: item.id, Title: item.title})
 		}
 	}
 	var all []lost

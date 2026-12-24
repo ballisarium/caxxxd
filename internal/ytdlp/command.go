@@ -231,7 +231,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 
 // skipping are the conditions that leave items out of the lists they have a file in. An
 // item has to pass one of the ways: that of its own list, or the last one, which is for
-// all others.
+// all others. The question mark lets those pass that have no ID.
 func skipping(files []InnerFile) (ways [][]string) {
 	ids := map[string][]string{}
 	for _, file := range files {
@@ -245,7 +245,7 @@ func skipping(files []InnerFile) (ways [][]string) {
 	for _, list := range slices.Sorted(maps.Keys(ids)) {
 		name := "'" + inFilter.Replace(list) + "'"
 		ways = append(ways, append(slices.Clone(everywhere), "playlist_id = "+name, "id !~= "+anyOf(ids[list])))
-		others = append(others, "playlist_id != "+name)
+		others = append(others, "playlist_id !=? "+name)
 	}
 	return append(ways, append(everywhere, others...))
 }

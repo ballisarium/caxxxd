@@ -249,7 +249,7 @@ func TestSongsInTheListsOfAListAreLeftAlone(t *testing.T) {
 		"!is_live & playlist_id = 'A1' & id !~= '^(?:11)$'",
 		"!is_live & playlist_id = 'artist' & id !~= '^(?:15)$'",
 		"!is_live & playlist_id = 'second' & id !~= '^(?:13)$'",
-		"!is_live & playlist_id != 'A1' & playlist_id != 'artist' & playlist_id != 'second'",
+		"!is_live & playlist_id !=? 'A1' & playlist_id !=? 'artist' & playlist_id !=? 'second'",
 	}) {
 		t.Fatalf("the tags of the owner are not safe from yt-dlp with %q", filters)
 	}
@@ -287,6 +287,22 @@ func TestAnItemMissingFromTheListsOfAListIsNamed(t *testing.T) {
 	}
 }
 
+func TestAnItemOfTwoListsCanBeMissingFromOne(t *testing.T) {
+	in := func(list string) ytdlp.RunEvent {
+		return ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventItem, Item: ytdlp.Item{ID: "1", Site: "Site", Title: "One", Index: 1, Position: 1, List: list}}}
+	}
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner, o.Downloader = innerLists, downloader
+	})
+	downloader.setScript(in("First"), logEvent("ERROR: unable to download video data: HTTP Error 503: Service Unavailable"),
+		in("Second"), completedEvent(filepath.Join(s.outputDir, "Second [second]", "One [1] [MP3].mp3")), doneEvent(errors.New("exit status 1")))
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("Some items were not saved", "1 item")
+}
+
 func TestVideosInTheListsOfAListAreComparedFirst(t *testing.T) {
 	downloader := newFakeDownloader()
 	s := newSession(t, script(text(link), pick("Video"), pick("Best available"), pick("MKV"), pick("Download"), pick("Quit")), func(o *app.Options) {
@@ -304,7 +320,7 @@ func TestVideosInTheListsOfAListAreComparedFirst(t *testing.T) {
 	s.run()
 
 	s.requireScripted()
-	if want := []string{"id ~= '^(?:11|12|A1)$' & !is_live", "!is_live & playlist_id = 'A1' & id !~= '^(?:11)$'", "!is_live & playlist_id != 'A1'"}; !slices.Equal(filters, want) {
+	if want := []string{"id ~= '^(?:11|12|A1)$' & !is_live", "!is_live & playlist_id = 'A1' & id !~= '^(?:11)$'", "!is_live & playlist_id !=? 'A1'"}; !slices.Equal(filters, want) {
 		t.Fatalf("yt-dlp ran with %q, want %q", filters, want)
 	}
 }
