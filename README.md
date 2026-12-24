@@ -3,7 +3,8 @@
 > media downloads without the flag maze
 
 a small terminal frontend for `yt-dlp` and `ffmpeg` on macOS. download video,
-audio, or plain-text subtitles through a short conversation.
+audio with its cover and tags, subtitles, or the cover alone through a short
+conversation.
 
 ![caxxxd opening download menu](docs/screen.png)
 
@@ -30,30 +31,43 @@ manual installations also need `yt-dlp`, `ffmpeg`, and `ffprobe` on `PATH`.
 
 ## use it
 
-paste a link into the opening menu, or choose **Media URL** or **Web page ·
-beta** there. **Supported sources** explains the available sources. after
-selecting media, choose the whole item or a clip, pick video, audio, or
-subtitles, then review and download. the bar at the top shows which step you
-are on. **Download folder** and **Browser cookies** in the opening menu show the
-current settings and are remembered. passing a URL on the command line goes
-straight to the media URL prompt.
+paste or type a link in the opening menu. caxxxd looks it up and asks what you
+want out of it: **Video**, **Audio**, **Subtitles**, or **Cover**. then choose a
+quality or a format, check the review, and download. questions with one possible
+answer are not asked. the bar at the top shows which step you are on.
 
-use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits.
-Esc cancels a URL, folder, browser port, or clip edit without applying it.
-an empty media URL also returns to the opening menu. long lists support
+the opening menu also has **Web page · beta** for media on a page yt-dlp does not
+know, the queue, and the history. **Download folder** and **Browser cookies** show
+the current settings and are remembered. a link on the command line is looked up
+right away.
+
+use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits. what you
+chose stays chosen when you go back. Esc also stops a lookup, and the link stays in
+the field. an empty media URL returns to the opening menu. long lists support
 typing to filter, and Esc clears the filter before it goes back. a list that
 does not fit the window scrolls and shows your position; Page Up, Page Down,
 Home, and End move through it. when a row is shortened, its selected
 description appears below the list. the interface supports terminals from 40
 columns wide; the animated wave needs 65 and is left out of smaller windows.
-after a successful download, **Open file** launches the default app and
-**Reveal in Finder** shows the saved file.
+colours follow what the terminal can show and whether its background is light or
+dark; `NO_COLOR` turns them off.
+after a download, **Open file** launches the default app and **Reveal in Finder**
+shows the saved file. the next link can be pasted right there.
 
 ```bash
 caxxxd
 caxxxd "https://www.youtube.com/watch?v=..."
+caxxxd "https://vimeo.com/..." "https://soundcloud.com/..."
 caxxxd --help
 ```
+
+### several links
+
+paste several links at once, or give them on the command line. caxxxd looks at the
+first one, and what you choose for it goes for the others. they are downloaded one
+after the other; each is looked up when its turn comes. a link that does not open
+or has nothing that fits does not stop the rest, and the result says which it was
+and why.
 
 ### playlists
 
@@ -61,16 +75,19 @@ paste the link of a playlist, an album, or an artist's page, such as a
 SoundCloud set, to download all of it with one choice of quality or audio
 format. the files go into a folder named after the playlist and its ID, inside
 your download folder. a playlist found inside another one gets a folder of its
-own.
+own. the tracks of an album start with their number on it.
+
+**Choose items** on the review takes a part of the list: by number, such as `1-50`
+or `3, 7, 12-20`, or marked in a list. items that are in the folder already are not
+downloaded again.
 
 an item that cannot be downloaded does not stop the others. caxxxd says how many
-were saved, shows the errors yt-dlp reported under **Show details**, and lets you
-try again or keep what is there. a download you cancel continues where it stopped
+were saved, lists the missing ones with their reasons, and lets you try just those
+again or keep what is there. a download you cancel continues where it stopped
 when you start it again. the history remembers a playlist by its folder.
 
-a clip, a stream picked by hand, or a transcript belongs to one item, so paste
-the link of that item instead. a video link that also names a playlist downloads
-that video alone.
+a clip or a stream picked by hand belongs to one item, so paste the link of that
+item instead. a video link that also names a playlist downloads that video alone.
 
 some sites keep full tracks for subscribers and give everyone else a short
 preview. caxxxd says so and marks those files `preview` in their names. if you
@@ -161,16 +178,20 @@ stream needing cookies on additional CDN hosts may need **Separate browser**.
 choose **Add to queue** on the review screen to save that selection. add more
 links or captured streams, then choose **Queue** in the opening menu and
 **Start queue**. downloads run in order using each item's reviewed format,
-folder, and time range. you can inspect or remove waiting items. a failure
-pauses for recovery; remaining items stay available. cancelling returns to
-the review, where the same download can be resumed. the queue is held only
-in memory and is discarded when caxxxd exits; source addresses are not saved.
+folder, and time range. you can inspect or remove waiting items. an item that
+fails does not hold up the others: at the end every item is listed with its file or
+the reason, and the unfinished ones can be tried again. a full disk stops the
+queue. cancelling a download holds the rest. the same link with the same settings is
+not added twice. the queue is held only in memory; caxxxd asks before it quits with
+items waiting. source addresses are not saved.
 
 **Download history** lists the last 100 verified local outputs, newest first.
 open a file, show it in Finder, or repeat its format and folder settings with
-a new URL. missing files remain marked **unavailable**. history is stored in
+a new URL. files that are gone are marked **missing**. history is stored in
 private `history.json` beside the preferences; it contains local paths and
-format choices, without source addresses or cookies.
+format choices, without source addresses or cookies. a settings or history file
+that cannot be read is kept as `config.json.broken` or `history.json.broken`, and
+a new one is started.
 
 partial media downloads use `.part` files and resume where supported by
 yt-dlp. HTTP and fragment failures receive up to five retries with a bounded
@@ -180,15 +201,10 @@ page and choose a fresh resource if the old address has expired.
 
 ### choose a clip
 
-select **Choose a range**, then follow three screens:
-
-1. **Start at** — enter seconds (`90`) or a timecode (`1:30`, `0:01:30`).
-2. **End at** — enter the ending position, not the clip length.
-3. **Confirm this clip?** — check the start, end, and length, then select
-   **Use this clip**. you can change either endpoint or cancel your edits.
-
-the end must follow the start and fit inside the video. **Change time range**
-on the review screen lets you revise the clip before downloading.
+choose **Save only a part** on the review and enter where it starts and where it
+ends: seconds (`90`) or a timecode (`1:30`, `0:01:30`). the second is the ending
+position, not the length of the clip. the end must follow the start and fit inside
+the item. **Change the part** lets you revise it before downloading.
 
 for a range you already know:
 
@@ -199,7 +215,13 @@ caxxxd --section 90-120 "https://www.youtube.com/watch?v=..."
 a range supplied with `--section` stays fixed for that run. clips are copied,
 not re-encoded, so a picture can only begin at a keyframe. nothing you asked for
 is lost, but MKV and WebM may open a few seconds early. MP4 usually hides that
-part, and audio clips begin on time.
+part, and audio clips begin on time. the menus say which. some sites give a video in
+pieces that cannot be cut, and then no part is offered.
+
+### live streams
+
+a stream that is live now is recorded from the moment the download starts until it
+ends. `Ctrl+C` stops the recording and saves what there is.
 
 ### browser cookies
 
@@ -230,7 +252,8 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
 - in a text field, `Option` with an arrow or Backspace works by whole words.
 - `Ctrl+U` clears a text field; `Ctrl+C` exits from any prompt or menu,
   including after Escape or a partial paste. during a download, it cancels
-  the operation and returns to the review screen.
+  the operation. closing the window stops the download as well, and nothing is left
+  running.
 - video preserves its codecs; MKV is the default. MKV, MP4, and WebM take the
   best picture they can hold, which in 4K is usually AV1 or VP9. **MP4 · H.264**
   stays with H.264 and AAC for QuickTime and older devices; many sites, YouTube
@@ -239,11 +262,20 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
   each choice gives for the selected item.
 - a file is named after its title, ID, and what was chosen for it, such as the
   resolution or the audio format, so different downloads of one item are kept
-  side by side. a very long title is shortened, and one that starts with dots
+  side by side. when the file is there already, caxxxd shows it and downloads it
+  again only if you ask. a very long title is shortened, and one that starts with dots
   loses them, because Finder hides such a file.
-- audio defaults to the source format; MP3, M4A, Opus, FLAC, and WAV are available.
-- subtitles produce one UTF-8 `.txt` from an uploaded or automatic track.
-  no speech transcription is performed.
+- **Original audio** keeps the sound as the site has it. Opus and M4A are copied when
+  the site has them, and the menu says when a format means encoding again. FLAC and
+  WAV made from a lossy source are larger and no better.
+- audio files get the title, artist, album, date, and track number the site gives,
+  and its best cover. **Cover** on the review switches between inside the file,
+  inside and next to it as an image, and none; a WAV file has no place for one. a
+  cover or tag that fails is noted, and the sound is kept.
+- **Cover** as the first choice saves the picture alone, at its original size.
+- subtitles are uploaded or automatic tracks, in one language or several: UTF-8
+  `.txt` without times, or `.srt` with them. no speech transcription is performed.
+- the review says when the disk has too little space for the download.
 - cancelling a media download may leave a resumable `.part` file.
 - completion requires a nonempty output file, not just a successful tool exit.
 - missing HLS/DASH fragments fail the download instead of silently leaving gaps.
