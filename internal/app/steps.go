@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -369,11 +370,6 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 
 // showMedia is the heading every later step refers back to.
 func (a *App) showMedia() {
-	platform := a.info.Platform
-	if platform == "Youtube" {
-		platform = "YouTube"
-	}
-
 	duration, extent := ui.FormatDuration(a.info.Duration), bestPicture(a.info.Formats)
 	if a.info.Live {
 		duration = "live"
@@ -390,12 +386,33 @@ func (a *App) showMedia() {
 	if author == "" {
 		author = a.info.Uploader
 	}
-	for _, fact := range []string{author, platform, duration, extent} {
+	for _, fact := range []string{author, a.siteName(), duration, extent} {
 		if fact != "" {
 			facts = append(facts, fact)
 		}
 	}
 	a.console.Heading(a.info.Title, strings.Join(facts, " · "))
+}
+
+// siteNames are the names of sites that yt-dlp writes in another way.
+var siteNames = map[string]string{
+	"Youtube": "YouTube", "Soundcloud": "SoundCloud", "TwitchVod": "Twitch", "TwitchClips": "Twitch", "ArchiveOrg": "archive.org",
+}
+
+// siteName is where the item is from. yt-dlp calls a plain link "Generic", and its
+// host says more. That of a captured stream belongs to a player, not to the page.
+func (a *App) siteName() string {
+	if a.info.Platform == "Generic" {
+		link, err := url.Parse(a.url)
+		if err != nil || a.capture != nil {
+			return ""
+		}
+		return strings.TrimPrefix(link.Hostname(), "www.")
+	}
+	if name, known := siteNames[a.info.Platform]; known {
+		return name
+	}
+	return a.info.Platform
 }
 
 // bestPicture is the largest picture the site offers, which is what the quality
@@ -1134,6 +1151,8 @@ func (a *App) askReview() (stage, error) {
 	}
 	download := "save the file with these settings"
 	switch {
+	case a.info.Playlist && len(a.items) > 0:
+		download = "save the chosen items with these settings"
 	case a.info.Playlist:
 		download = "save every item with these settings"
 	case len(a.batch) > 0:

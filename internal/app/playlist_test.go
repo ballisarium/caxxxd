@@ -76,7 +76,7 @@ func TestAPlaylistIsDownloadedWhole(t *testing.T) {
 
 	s.requireScripted()
 	s.requireNotAsked("Time range")
-	s.requireDrawn("Example EP", "Example Artist", "Soundcloud", "3 items", "2 of 3", "Two", "Download complete", "3 files", "1 is a short preview")
+	s.requireDrawn("Example EP", "Example Artist", "SoundCloud", "3 items", "2 of 3", "Two", "Download complete", "3 files", "1 is a short preview")
 	s.requireNotDrawn("Unknown duration")
 	if menu := s.prompter.menuFor("Audio format"); slices.ContainsFunc(menu, func(label string) bool { return strings.HasPrefix(label, "Manual") }) {
 		t.Fatalf("a stream of one item was offered for the whole list: %v", menu)

@@ -120,7 +120,7 @@ func TestAFileThatIsVideoAlreadyLeavesNothingToChoose(t *testing.T) {
 	session.requireScripted()
 	session.requireNotAsked("Video quality")
 	session.requireNotAsked("Container")
-	session.requireDrawn("720p · H.264 + MP3")
+	session.requireDrawn("youtube.com · 2:05", "720p · H.264 + MP3")
 	session.requireArgs("--remux-video mp4")
 
 	// What this item left no choice in is not what is wanted from the next.
