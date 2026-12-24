@@ -2,6 +2,7 @@ package ytdlp
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -30,25 +32,52 @@ func FinishedFile(request DownloadRequest) (string, bool) {
 	if err != nil || request.Playlist {
 		return "", false
 	}
-	whole, _ := finished(request, request.OutputDir, entries, request.itemID())
+	whole := finished(request, request.OutputDir, entries, request.itemID()).whole
 	return whole, whole != ""
 }
 
-// HalfMade finds the files that have the name of a result and are none: caxxxd or the
-// Mac went down while they were made out of what lies next to them. yt-dlp would take
-// them for the result.
-func HalfMade(request DownloadRequest, items []Entry) []string {
-	if !request.Playlist {
-		entries, err := os.ReadDir(request.OutputDir)
-		if err != nil {
-			return nil
-		}
-		_, half := finished(request, request.OutputDir, entries, request.itemID())
-		return half
+// Pretenders finds the files yt-dlp would take for something they are not. half have the
+// name of a result and are none: caxxxd or the Mac went down while they were made out of
+// what lies next to them. sources have the name of what a result is made out of, and no
+// result next to them. yt-dlp makes one out of such a file and then removes it, whoever
+// it belongs to.
+func Pretenders(request DownloadRequest, items []Entry) (half, sources []string) {
+	see := func(_ Entry, files itemFiles) {
+		half, sources = append(half, files.half...), append(sources, files.sources...)
 	}
-	var all []string
-	request.eachInList(items, func(_ Entry, _ string, half []string) { all = append(all, half...) })
-	return all
+	if request.Playlist {
+		request.eachInList(items, see)
+	} else if entries, err := os.ReadDir(request.OutputDir); err == nil {
+		see(Entry{}, finished(request, request.OutputDir, entries, request.itemID()))
+	}
+	return half, sources
+}
+
+// Beside are the other sound and video files with the name of this one.
+func Beside(path string) []string {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return nil
+	}
+	return beside(path, entries)
+}
+
+func beside(path string, entries []os.DirEntry) []string {
+	folder, name := filepath.Split(path)
+	var others []string
+	for _, entry := range entries {
+		if entry.Name() != name && isMedia(entry.Name()) && stem(entry.Name()) == stem(name) {
+			others = append(others, filepath.Join(folder, entry.Name()))
+		}
+	}
+	return others
+}
+
+func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(name)) }
+
+func isMedia(name string) bool {
+	extension := strings.ToLower(filepath.Ext(name))
+	return videoFiles[extension] || soundFiles[strings.TrimPrefix(extension, ".")]
 }
 
 // FinishedItems finds the files of a list that are there already, by the place of
@@ -56,23 +85,22 @@ func HalfMade(request DownloadRequest, items []Entry) []string {
 // picture comes out is not known before an item is opened.
 func FinishedItems(request DownloadRequest, items []Entry) map[int]string {
 	found := map[int]string{}
-	request.eachInList(items, func(item Entry, whole string, _ []string) {
-		if whole != "" {
-			found[item.Position] = whole
+	request.eachInList(items, func(item Entry, files itemFiles) {
+		if files.whole != "" {
+			found[item.Position] = files.whole
 		}
 	})
 	return found
 }
 
 // eachInList looks for the files of every item in the folders the list has.
-func (request DownloadRequest) eachInList(items []Entry, see func(item Entry, whole string, half []string)) {
+func (request DownloadRequest) eachInList(items []Entry, see func(item Entry, files itemFiles)) {
 	if request.Mode != domain.MediaModeAudio {
 		return
 	}
 	for folder, files := range request.listFolders() {
 		for _, item := range items {
-			whole, half := finished(request, folder, files, item.ID)
-			see(item, whole, half)
+			see(item, finished(request, folder, files, item.ID))
 		}
 	}
 }
@@ -150,12 +178,23 @@ func ComparedFile(request DownloadRequest, name string) (string, bool) {
 
 var videoFiles = map[string]bool{".mkv": true, ".mp4": true, ".webm": true, ".mov": true, ".flv": true, ".ts": true}
 
-// finished finds the file of an item, and those that only look like it.
-func finished(request DownloadRequest, folder string, entries []os.DirEntry, id string) (whole string, half []string) {
+// itemFiles is what a folder has of an item: the finished file, and what Pretenders
+// tells about.
+type itemFiles struct {
+	whole         string
+	half, sources []string
+}
+
+// finished finds the files of an item.
+func finished(request DownloadRequest, folder string, entries []os.DirEntry, id string) itemFiles {
 	end, extensions, ok := request.nameEnd(id)
 	if !ok {
-		return "", nil
+		return itemFiles{}
 	}
+	var (
+		found   itemFiles
+		results = map[string]bool{}
+	)
 	type match struct {
 		path string
 		file os.FileInfo
@@ -164,8 +203,8 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 	for _, entry := range entries {
 		name := entry.Name()
 		extension := filepath.Ext(name)
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.TrimSuffix(name, extension), end) ||
-			!slices.Contains(extensions, strings.ToLower(extension)) {
+		result := slices.Contains(extensions, strings.ToLower(extension))
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(stem(name), end) || !result && !(isMedia(name) && request.converted()) {
 			continue
 		}
 		file, err := os.Stat(filepath.Join(folder, name))
@@ -173,21 +212,36 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 			continue
 		}
 		path := filepath.Join(folder, name)
-		switch title := strings.TrimSuffix(strings.TrimSuffix(name, extension), end); {
-		case !request.Playlist && !sameTitle(title, request.Title):
+		if !request.Playlist && !sameTitle(strings.TrimSuffix(stem(name), end), request.Title) {
 			// Another site has an item with this ID.
-		case request.madeFrom(entries, name, extensions):
-			half = append(half, path)
-		default:
+			continue
+		}
+		if !result {
+			found.sources = append(found.sources, path)
+			continue
+		}
+		results[stem(path)] = true
+		if request.halfMade(path, entries, extensions) {
+			found.half = append(found.half, path)
+		} else {
 			matches = append(matches, match{path, file})
 		}
 	}
-	if len(matches) == 0 {
-		return "", half
+	found.sources = slices.DeleteFunc(found.sources, func(path string) bool { return results[stem(path)] })
+	if len(matches) > 0 {
+		found.whole = slices.MaxFunc(matches, func(a, b match) int {
+			return cmp.Compare(a.file.ModTime().UnixNano(), b.file.ModTime().UnixNano())
+		}).path
 	}
-	return slices.MaxFunc(matches, func(a, b match) int {
-		return cmp.Compare(a.file.ModTime().UnixNano(), b.file.ModTime().UnixNano())
-	}).path, half
+	return found
+}
+
+// converted reports whether what is downloaded gets the name of the result, and only then
+// its extension. Separate streams have names of their own, and the same name in another
+// container is another file.
+func (request DownloadRequest) converted() bool {
+	return request.Mode == domain.MediaModeAudio ||
+		request.Mode == domain.MediaModeVideo && len(request.Streams) == 1 && !manualVideo(request)
 }
 
 // ResultIn reports whether a file with this extension can be what was asked for, and not
@@ -201,36 +255,107 @@ func (request DownloadRequest) ResultIn(extension string) bool {
 	return slices.Contains(extensions, strings.ToLower(extension))
 }
 
-// madeFrom reports whether what a file is made out of still lies next to it. yt-dlp
-// removes that only when the file is complete.
-func (request DownloadRequest) madeFrom(entries []os.DirEntry, name string, results []string) bool {
-	if request.Mode == domain.MediaModeVideo && (len(request.Streams) != 1 || manualVideo(request)) {
-		// Separate streams have names of their own, and the same name in another
-		// container is another file.
+// halfMade reports whether a file ends before the one it was being made out of, which
+// still lies next to it. The same name alone says nothing: the owner may have made the
+// other one out of it, and that one is then the younger.
+func (request DownloadRequest) halfMade(path string, entries []os.DirEntry, results []string) bool {
+	if !request.converted() {
 		return false
 	}
-	stem := strings.TrimSuffix(name, filepath.Ext(name))
-	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-		extension := strings.ToLower(filepath.Ext(entry.Name()))
-		return strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())) == stem &&
-			(videoFiles[extension] || soundFiles[strings.TrimPrefix(extension, ".")]) && !slices.Contains(results, extension)
+	result, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	for _, source := range beside(path, entries) {
+		if slices.Contains(results, strings.ToLower(filepath.Ext(source))) {
+			continue
+		}
+		if file, err := os.Stat(source); err != nil || file.ModTime().After(result.ModTime().Add(2*time.Second)) {
+			continue
+		}
+		whole, readable := playedUntil(source, request.Mode == domain.MediaModeAudio)
+		if !readable {
+			continue
+		}
+		if end, ok := playedUntil(path, request.Mode == domain.MediaModeAudio); !ok || end < whole-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// playedUntil is when the last packet of the sound or of the picture ends. What a file
+// that was cut off says about its own length is a guess.
+func playedUntil(path string, sound bool) (seconds float64, readable bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	stream := "V:0"
+	if sound {
+		stream = "a:0"
+	}
+	output, err := runFFProbe(ctx, Trimmer{}.probeBinary(), []string{
+		"-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path,
 	})
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Fields(string(output)) {
+		start, lasting, _ := strings.Cut(line, ",")
+		if at, err := strconv.ParseFloat(start, 64); err == nil {
+			length, _ := strconv.ParseFloat(strings.TrimSuffix(lasting, ","), 64)
+			seconds, readable = max(seconds, at+length), true
+		}
+	}
+	return seconds, readable
 }
 
 // sameTitle compares the start of a file name with a title. yt-dlp replaces characters
 // a name cannot have, and cuts a long one, so only letters and digits count. The owner may
 // have added something to it.
 func sameTitle(name, title string) bool {
-	letters := func(text string) string {
-		return strings.Map(func(char rune) rune {
-			if unicode.IsLetter(char) || unicode.IsDigit(char) {
-				return unicode.ToLower(char)
-			}
-			return -1
-		}, text)
-	}
 	have, want := letters(name), letters(title)
-	return strings.HasPrefix(have, want) || utf8.RuneCountInString(name) >= leastTitle/2 && have != "" && strings.HasPrefix(want, have)
+	startsWith := func(text, start []rune) bool {
+		return len(text) >= len(start) && slices.EqualFunc(text[:len(start)], start, func(a, b rune) bool {
+			return a == b || a == marked || b == marked
+		})
+	}
+	return startsWith(have, want) || utf8.RuneCountInString(name) >= leastTitle/2 && len(have) > 0 && startsWith(want, have)
+}
+
+// marked stands for a letter that is written together with a mark, such as й. Some disks
+// give it back in two parts, and it then passes for any one letter.
+const marked = '\u0300'
+
+func letters(text string) []rune {
+	var all []rune
+	for _, char := range text {
+		last := len(all) - 1
+		switch {
+		case unicode.Is(unicode.Mn, char) && last >= 0:
+			all[last] = marked
+		case last >= 0 && joinedSyllable(all[last], char) != 0:
+			all[last] = joinedSyllable(all[last], char)
+		case unicode.IsLetter(char) || unicode.IsDigit(char):
+			all = append(all, unicode.ToLower(char))
+		}
+	}
+	return all
+}
+
+// joinedSyllable puts the parts of a Korean syllable together again, the way Unicode
+// numbers them, or returns zero for anything else.
+func joinedSyllable(first, second rune) rune {
+	const (
+		syllables, leads, vowels, tails = 0xAC00, 0x1100, 0x1161, 0x11A7
+		vowelCount, tailCount           = 21, 28
+	)
+	switch {
+	case first >= leads && first < leads+19 && second >= vowels && second < vowels+vowelCount:
+		return syllables + ((first-leads)*vowelCount+second-vowels)*tailCount
+	case first >= syllables && first < syllables+11172 && (first-syllables)%tailCount == 0 && second > tails && second < tails+tailCount:
+		return first + second - tails
+	}
+	return 0
 }
 
 // nameEnd is what the name of the file ends with, before its extension, and the

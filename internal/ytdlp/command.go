@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 )
@@ -71,6 +72,8 @@ type DownloadRequest struct {
 	// Live is a stream that goes on until the user stops it, and StillLive leaves it
 	// alone once it has ended.
 	Live, StillLive bool
+	// Began is when the recording of a live stream starts. It is a part of the name.
+	Began time.Time
 }
 
 // BuildCommand turns a request into the exact argument slice for yt-dlp. The
@@ -126,9 +129,9 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		"--print", "after_move:"+fileMarker+"%(filepath)j",
 		"-P", request.OutputDir,
 		"-o", outputTemplate(request),
-		"--parse-metadata", "%(title)s:^"+shortName(titleField, titleRoom(request)),
+		"--parse-metadata", "%(title)s:^"+titlePattern(request, titleRoom(request)),
 		// An ID of more than 45 characters takes the room of the title.
-		"--parse-metadata", "%(id.45&long|)s %(title)s:^long "+shortName(titleField, leastTitle),
+		"--parse-metadata", "%(id.45&long|)s %(title)s:^long "+titlePattern(request, leastTitle),
 	)
 	if request.Live {
 		// What ffmpeg still has in memory is lost when it is stopped. And yt-dlp tells it
@@ -309,7 +312,24 @@ func streamLabel(request DownloadRequest) string {
 //
 // The dots a title starts with are left out, because Finder hides such a file.
 func shortName(field string, units int) string {
-	return `[\s.]*(?P<` + field + `>[^\s.](?:[\U00010000-\U0010FFFF]|[\x00-\uFFFF]{1,2}){0,` + strconv.Itoa(units/2-1) + `})`
+	return shortNameOf(field, units, `[\x00-\uFFFF]`)
+}
+
+func shortNameOf(field string, units int, plain string) string {
+	return `[\s.]*(?P<` + field + `>[^\s.](?:[\U00010000-\U0010FFFF]|` + plain + `{1,2}){0,` + strconv.Itoa(units/2-1) + `})`
+}
+
+// recordedAt is how the name of a recording says when it began.
+const recordedAt = " 2006-01-02 15_04_05"
+
+// titlePattern is shortName for the title of the item. yt-dlp ends the title of a live
+// one with the date and the time, but for the seconds. They are left out here, so that a
+// long title does not cost any of it.
+func titlePattern(request DownloadRequest, units int) string {
+	if !request.Live {
+		return shortName(titleField, units)
+	}
+	return shortNameOf(titleField, max(units-len(recordedAt), 4), `(?:(?! \d{4}-\d\d-\d\d \d\d:\d\d$)[\x00-\uFFFF])`)
 }
 
 // outputTemplate names a file after its title and what was chosen for it.
@@ -327,9 +347,8 @@ func shortName(field string, units int) string {
 func outputTemplate(request DownloadRequest) string {
 	name := "%(" + titleField + "|Untitled)s"
 	if request.Live {
-		// yt-dlp puts the time into the title, and leaves out the seconds. A second
-		// recording must not be taken for the first.
-		name += "%(epoch>_%S|)s"
+		// A second recording must not be taken for the first, so the seconds count too.
+		name += request.Began.Local().Format(recordedAt)
 	}
 	name += " [%(id)s]"
 	switch request.Mode {

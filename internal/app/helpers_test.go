@@ -69,6 +69,9 @@ type fakeDownloader struct {
 	runs      int
 	onStart   func([]string)
 	skipFiles bool
+	// meanwhile runs once the first event has been taken in, as files come up only after
+	// yt-dlp has said what they are called.
+	meanwhile func()
 }
 
 func newFakeDownloader(events ...ytdlp.RunEvent) *fakeDownloader {
@@ -100,7 +103,23 @@ func (f *fakeDownloader) Start(ctx context.Context, args []string) (<-chan ytdlp
 		script = f.perRun[min(f.runs-1, len(f.perRun)-1)]
 	}
 
-	events := make(chan ytdlp.RunEvent, len(script)+2)
+	events := make(chan ytdlp.RunEvent, len(script)+3)
+	if f.meanwhile != nil {
+		whole := script
+		script = nil
+		go func() {
+			events <- whole[0]
+			// It is taken out when the one before it has been dealt with.
+			events <- ytdlp.RunEvent{}
+			for len(events) > 0 {
+				time.Sleep(time.Millisecond)
+			}
+			f.meanwhile()
+			for _, event := range whole[1:] {
+				events <- event
+			}
+		}()
+	}
 	for _, event := range script {
 		if event.Parsed.Kind == ytdlp.EventCompletedFile && !f.skipFiles {
 			path := event.Parsed.FilePath

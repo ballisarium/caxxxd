@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ballisarium/caxxxd/internal/app"
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -294,6 +295,10 @@ func TestPostProcessingIsNamed(t *testing.T) {
 	session := downloadSession(t, downloader, pick("Quit")).run()
 
 	session.requireDrawn("Joining picture and sound")
+
+	// There is nothing to join yet when yt-dlp reads the title.
+	early := downloadSession(t, newFakeDownloader(stepEvent("started", "MetadataParser"), doneEvent(nil)), pick("Quit")).run()
+	early.requireNotDrawn("Joining picture and sound")
 }
 
 func TestASectionIsNormalizedAfterTheDownloadCompletes(t *testing.T) {
@@ -784,7 +789,7 @@ func unfinished(t *testing.T, left ...string) *session {
 	downloader.setScript(ytdlp.RunEvent{Parsed: ytdlp.Event{
 		Kind: ytdlp.EventName, FilePath: filepath.Join(s.outputDir, "Example [abc123] [MP3].webm"),
 	}}, doneEvent(context.Canceled))
-	downloader.onStart = func([]string) {
+	downloader.meanwhile = func() {
 		for _, name := range left {
 			if err := os.WriteFile(filepath.Join(s.outputDir, name), []byte("media"), 0o600); err != nil {
 				t.Error(err)
@@ -823,6 +828,78 @@ func TestAStoppedDownloadLeavesNothingThatPassesForTheResult(t *testing.T) {
 				t.Fatalf("the folder holds %q, want %q", kept, test.kept)
 			}
 		})
+	}
+}
+
+// folderOf writes files that hold their own names, and reads what a run has made of them.
+func folderOf(t *testing.T, folder string, names ...string) func() map[string]string {
+	t.Helper()
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() map[string]string {
+		t.Helper()
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		for _, entry := range entries {
+			content, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[entry.Name()] = string(content)
+		}
+		return held
+	}
+}
+
+func TestAStoppedDownloadLeavesTheOtherFilesOfAnItemAlone(t *testing.T) {
+	const mp4, wav, picture = "Example [abc123] [1080p].mp4", "Example [abc123] [1080p].wav", "Example [abc123] [1080p].jpg"
+	downloader := newFakeDownloader()
+	s := newSession(t, script(videoPath(pick("Quit"))...), func(o *app.Options) { o.Downloader = downloader })
+	held := folderOf(t, s.outputDir, mp4, wav, picture)
+	long := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(s.outputDir, picture), long, long); err != nil {
+		t.Fatal(err)
+	}
+	downloader.setScript(ytdlp.RunEvent{Parsed: ytdlp.Event{
+		Kind: ytdlp.EventName, FilePath: filepath.Join(s.outputDir, "Example [abc123] [1080p].mkv"),
+	}}, doneEvent(context.Canceled))
+	// Another window finishes the same item in another container.
+	const webm = "Example [abc123] [1080p].webm"
+	downloader.meanwhile = func() { folderOf(t, s.outputDir, webm) }
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("Download cancelled")
+	if got := held(); len(got) != 4 || got[mp4] != mp4 || got[wav] != wav || got[picture] != picture || got[webm] != webm {
+		t.Fatalf("the folder holds %v", got)
+	}
+}
+
+func TestAFileOfTheOwnerIsNotUsedUpAsASource(t *testing.T) {
+	const theirs, result = "Song [77] [MP3].wav", "Song [77] [MP3].mp3"
+	downloader := newFakeDownloader()
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), withMetadata(downloader))
+	held := folderOf(t, s.outputDir, theirs)
+	downloader.setScript(completedEvent(filepath.Join(s.outputDir, result)), doneEvent(nil))
+	downloader.onStart = func([]string) {
+		if got := held(); got[theirs] != "" {
+			t.Error("yt-dlp would have made the song out of it, and removed it")
+		}
+	}
+	s.run()
+
+	s.requireDrawn("Download complete")
+	if got := held(); len(got) != 2 || got[theirs] != theirs || got[result] == "" {
+		t.Fatalf("the folder holds %v", got)
 	}
 }
 

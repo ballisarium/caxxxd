@@ -16,21 +16,32 @@ import (
 const unfinishedMark = ".part"
 
 // UnfinishedFiles are what is left of the file yt-dlp was about to download under that
-// name. Picture and sound can be files of their own.
+// name. Picture and sound can be files of their own, and then one that is complete is
+// left as well.
 func UnfinishedFiles(name string) []string {
 	folder, base := filepath.Split(name)
 	entries, err := os.ReadDir(folder)
 	if err != nil || base == "" {
 		return nil
 	}
-	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	var files []string
 	for _, entry := range entries {
 		part, unfinished := strings.CutSuffix(entry.Name(), unfinishedMark)
-		if !unfinished || withoutStream(strings.TrimSuffix(part, filepath.Ext(part))) != stem {
+		of := withoutStream(stem(part))
+		if !unfinished && (of == stem(part) || !isMedia(part)) {
 			continue
 		}
-		if file, err := entry.Info(); err == nil && file.Mode().IsRegular() && file.Size() > 0 {
+		file, err := entry.Info()
+		if err != nil || !file.Mode().IsRegular() || file.Size() == 0 {
+			continue
+		}
+		if of == stem(base) {
+			files = append(files, filepath.Join(folder, entry.Name()))
+			continue
+		}
+		// Some disks give the letters of a name back in another form, and know both.
+		same, err := os.Lstat(filepath.Join(folder, stem(base)+strings.TrimPrefix(entry.Name(), of)))
+		if err == nil && os.SameFile(file, same) {
 			files = append(files, filepath.Join(folder, entry.Name()))
 		}
 	}
@@ -49,8 +60,7 @@ func withoutStream(name string) string {
 // RecordedNames are the names a recording made of a file can have, the one that suits
 // the request first. Matroska takes what the others refuse.
 func RecordedNames(request DownloadRequest, unfinished string) []string {
-	name := strings.TrimSuffix(unfinished, unfinishedMark)
-	name = withoutStream(strings.TrimSuffix(name, filepath.Ext(name)))
+	name := withoutStream(stem(strings.TrimSuffix(unfinished, unfinishedMark)))
 	first, last := "m4a", ".mka"
 	switch {
 	case request.Mode != domain.MediaModeAudio:

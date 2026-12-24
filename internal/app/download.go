@@ -80,6 +80,8 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 			NextStep: "The site gives this one in pieces that cannot be cut. Save all of it, or choose another format.",
 		}), space.close(false)))
 	}
+	began := time.Now()
+	request.Began = began
 	args, err := ytdlp.BuildCommand(request)
 	if err != nil {
 		return a.endFailed(ctx, errors.Join(explain(Failure{
@@ -99,20 +101,19 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		note = fmt.Sprintf("%d of %d in the queue · %s", len(a.results)+1, len(a.results)+1+len(a.queue), note)
 	}
 	a.console.Heading(a.info.Title, note)
-	began := time.Now()
-	result, err := a.stream(ctx, args, began)
+	result, err := a.stream(ctx, args)
 	if result == outcomeFailed && !request.ListedCover && ytdlp.WithoutOriginals(a.logs) {
 		a.logs, request.ListedCover = nil, true
 		if args, err = ytdlp.BuildCommand(request); err == nil {
-			result, err = a.stream(ctx, args, began)
+			result, err = a.stream(ctx, args)
 		}
 	}
 	a.removeLeftovers(began)
 	switch {
 	case a.recording() && (result == outcomeCancelled || ctx.Err() != nil):
-		result, err = a.keepRecording(ctx, request, true)
+		result, err = a.keepRecording(ctx, request, began, true)
 	case a.recording() && result == outcomeFailed:
-		if kept, _ := a.keepRecording(ctx, request, false); kept == outcomeDone {
+		if kept, _ := a.keepRecording(ctx, request, began, false); kept == outcomeDone {
 			result, err = kept, nil
 			a.recordOn(ctx, request)
 		}
@@ -218,22 +219,35 @@ type workspace struct {
 	private string
 	// archive lists the items yt-dlp must not load again.
 	archive string
-	// aside is where the files that are being replaced wait, by their own names.
-	aside map[string]string
+	aside   []asideFile
 }
 
-// setAside takes a file out of the way, because yt-dlp would take it for the result. It
-// comes back when nothing replaces it, and keeps a name its owner can find if caxxxd
-// does not live to do that.
-func (w *workspace) setAside(path string) error {
+// asideFile is a file that is out of the way for as long as yt-dlp runs.
+type asideFile struct {
+	path, kept string
+	until      asideUntil
+}
+
+type asideUntil int
+
+const (
+	// alwaysBack is for a file that only shares its name with what is downloaded.
+	alwaysBack asideUntil = iota
+	// unlessReplaced is for one that is no good, once there is another with its name.
+	unlessReplaced
+	// unlessDone is for one the user asked to replace. The title may have changed, and
+	// the new file then has another name.
+	unlessDone
+)
+
+// setAside takes a file out of the way, because yt-dlp would take it for its own. It
+// keeps a name its owner can find if caxxxd does not live to bring it back.
+func (w *workspace) setAside(path string, until asideUntil) error {
 	kept, err := moveWithoutReplacing(path, withNote(path, "old"))
 	if err != nil {
 		return err
 	}
-	if w.aside == nil {
-		w.aside = map[string]string{}
-	}
-	w.aside[path] = kept
+	w.aside = append(w.aside, asideFile{path, kept, until})
 	return nil
 }
 
@@ -246,8 +260,21 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 		return space, err
 	}
 	sweep(a.outputDir)
-	for _, path := range ytdlp.HalfMade(*request, a.entries()) {
-		if err := space.setAside(path); err != nil {
+	sweep(os.TempDir())
+	half, sources := ytdlp.Pretenders(*request, a.entries())
+	if replace {
+		sources = append(sources, ytdlp.Beside(a.replace)...)
+	}
+	for _, path := range half {
+		if err := space.setAside(path, unlessReplaced); err != nil {
+			return space, err
+		}
+	}
+	for _, path := range sources {
+		if isSource(path) {
+			continue
+		}
+		if err := space.setAside(path, alwaysBack); err != nil {
 			return space, err
 		}
 	}
@@ -277,7 +304,7 @@ func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*work
 		_, err = file.WriteString(strings.Join(lines, "\n") + "\n")
 		return space, errors.Join(err, file.Close())
 	case replace:
-		return space, space.setAside(a.replace)
+		return space, space.setAside(a.replace, unlessDone)
 	}
 	return space, nil
 }
@@ -297,11 +324,11 @@ func (w *workspace) close(delivered bool) error {
 	if w.archive != "" {
 		errs = append(errs, os.Remove(w.archive))
 	}
-	for path, aside := range w.aside {
-		if delivered || fileDelivered(path) {
-			errs = append(errs, os.Remove(aside))
+	for _, file := range w.aside {
+		if file.until != alwaysBack && fileDelivered(file.path) || file.until == unlessDone && delivered {
+			errs = append(errs, os.Remove(file.kept))
 		} else {
-			_, err := moveWithoutReplacing(aside, path)
+			_, err := moveWithoutReplacing(file.kept, file.path)
 			errs = append(errs, err)
 		}
 	}
@@ -423,7 +450,7 @@ func (s steps) broken() (notes []string, harmless bool) {
 // and the ffmpeg it spawned — instead of only this program. The signal stays
 // caught until the group is gone, which takes a few seconds at most: a second
 // Ctrl+C in between would leave it running on its own.
-func (a *App) stream(ctx context.Context, args []string, began time.Time) (outcome, error) {
+func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 
@@ -486,7 +513,9 @@ func (a *App) stream(ctx context.Context, args []string, began time.Time) (outco
 				// counts the wait rather than freezing on its last frame.
 				work.note(event.Parsed)
 				phase = "postprocess"
-				show(ui.Sample{Detail: a.finishingLabel()})
+				if label := a.finishingLabel(event.Parsed.Step); label != "" {
+					show(ui.Sample{Detail: label})
+				}
 
 			case ytdlp.EventItem:
 				partsDone = 0
@@ -495,7 +524,7 @@ func (a *App) stream(ctx context.Context, args []string, began time.Time) (outco
 				show(ui.Sample{Detail: "starting"})
 
 			case ytdlp.EventName:
-				a.fileBegun(event.Parsed, began)
+				a.fileBegun(event.Parsed)
 
 			case ytdlp.EventLive:
 				a.playlist.live(event.Parsed.Item)
@@ -543,22 +572,30 @@ func untilStopped(ctx context.Context, events <-chan ytdlp.RunEvent, stopping fu
 	}
 }
 
-func (a *App) finishingLabel() string {
-	if a.recording() {
+// finishingLabel says what a step of yt-dlp does, if that is worth a word.
+func (a *App) finishingLabel(step string) string {
+	early := beforeDownload[step]
+	switch {
+	case a.recording() && (early || len(a.begun) == 0):
 		// yt-dlp does not say how much has come.
 		return "Recording"
-	}
-	switch a.mode {
-	case domain.MediaModeVideo:
+	case a.recording():
+		return "Finishing the file"
+	case early && (a.mode == domain.MediaModeVideo || a.mode == domain.MediaModeAudio):
+		return ""
+	case a.mode == domain.MediaModeVideo:
 		return "Joining picture and sound"
-	case domain.MediaModeAudio:
+	case a.mode == domain.MediaModeAudio:
 		return "Writing sound, tags and cover"
-	case domain.MediaModeSubtitles:
+	case a.mode == domain.MediaModeSubtitles:
 		return "Preparing subtitles"
 	default:
 		return "Finishing the file"
 	}
 }
+
+// beforeDownload are the steps yt-dlp takes before it asks for the stream itself.
+var beforeDownload = map[string]bool{"MetadataParser": true, "ThumbnailsConvertor": true, "CaxxxdCover": true}
 
 // coverArrived notes what became of the picture of an item.
 func (a *App) coverArrived(path string) {

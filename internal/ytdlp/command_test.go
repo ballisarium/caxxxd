@@ -1,10 +1,16 @@
 package ytdlp_test
 
 import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
@@ -738,13 +744,13 @@ func TestAPlaylistItemWithNothingSmallEnoughIsStillSaved(t *testing.T) {
 
 func TestALiveStreamIsWrittenAsItArrives(t *testing.T) {
 	request := ytdlp.DownloadRequest{URL: "https://a.test/live", ID: "abc", OutputDir: t.TempDir(), Mode: domain.MediaModeVideo,
-		Container: domain.VideoContainerMKV, Live: true}
+		Container: domain.VideoContainerMKV, Live: true, Began: time.Date(2026, 12, 24, 10, 5, 9, 0, time.Local)}
 	args, err := ytdlp.BuildCommand(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertContainsSequence(t, args, "--downloader-args", "ffmpeg_o:-flush_packets 1 -loglevel warning")
-	if name := args[slices.Index(args, "-o")+1]; !strings.Contains(name, "%(epoch>_%S|)s") {
+	if name := args[slices.Index(args, "-o")+1]; !strings.Contains(name, " 2026-12-24 10_05_09 [") {
 		t.Fatalf("two recordings of one minute would share the name %q", name)
 	}
 	if strings.Contains(strings.Join(args, " "), "--match-filters") {
@@ -755,4 +761,40 @@ func TestALiveStreamIsWrittenAsItArrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertContainsSequence(t, args, "--match-filters", "is_live")
+}
+
+// The rules for the title are read by yt-dlp, so they are tried with the real one.
+func TestTheNameOfARecordingAlwaysSaysWhenItBegan(t *testing.T) {
+	if _, err := exec.LookPath("yt-dlp"); err != nil {
+		t.Skip("yt-dlp is not installed")
+	}
+	for _, title := range []string{"A talk", strings.Repeat("Прямой эфир ", 20), strings.Repeat("🎵", 120), "In 2026-12-24 10:05 and later"} {
+		folder := t.TempDir()
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{URL: "https://a.test/live", ID: "abc", OutputDir: folder,
+			Mode: domain.MediaModeAudio, Live: true, Began: time.Date(2026, 12, 24, 10, 5, 9, 0, time.Local)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, err := json.Marshal(map[string]any{"id": "abc", "title": title, "extractor": "x", "extractor_key": "X", "is_live": true, "url": "https://a.test/x.m4a", "ext": "m4a", "vcodec": "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := filepath.Join(t.TempDir(), "item.json")
+		if err := os.WriteFile(saved, item, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		said, err := exec.Command("yt-dlp", append(args[:len(args)-1], "--simulate", "--quiet", "--print", "NAME%(filename)s", "--load-info-json", saved)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, name, _ := strings.Cut(string(said), "NAME")
+		name = filepath.Base(strings.TrimSpace(name))
+		start, rest, dated := strings.Cut(name, " 2026-12-24 10_05_09 [abc] [audio].")
+		if !dated || rest != "m4a" || start == "" || !strings.HasPrefix(strings.ReplaceAll(title, ":", "_"), start) {
+			t.Errorf("%q is recorded as %q", title, name)
+		}
+		if units := len(utf16.Encode([]rune(name))); units > 230 {
+			t.Errorf("%d units leave no room for what yt-dlp adds to %q", units, name)
+		}
+	}
 }

@@ -2,7 +2,9 @@ package ytdlp_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -98,28 +100,69 @@ func TestFinishedItemsOfAListAreFound(t *testing.T) {
 }
 
 func TestAHalfMadeFileIsNotTakenForTheResult(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
 	folder := t.TempDir()
-	for _, name := range []string{"A song [ID_1-x] [MP3].webm", "A song [ID_1-x] [MP3].mp3"} {
-		if err := os.WriteFile(filepath.Join(folder, name), []byte("media"), 0o600); err != nil {
-			t.Fatal(err)
+	sound := func(extension, seconds string) string {
+		t.Helper()
+		path := filepath.Join(folder, "A song [ID_1-x] [MP3]"+extension)
+		if output, err := exec.Command(ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=d="+seconds, path).CombinedOutput(); err != nil {
+			t.Fatalf("make %s: %v: %s", path, err, output)
 		}
+		return path
 	}
 	request := ytdlp.DownloadRequest{ID: "ID_1-x", Title: "A song", OutputDir: folder, Mode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatMP3}
+	source := sound(".webm", "6")
+	if half, sources := ytdlp.Pretenders(request, nil); len(half) != 0 || !slices.Equal(sources, []string{source}) {
+		t.Fatalf("half made: %q, sources: %q, want the one source", half, sources)
+	}
+	result := sound(".mp3", "2")
 	if path, ok := ytdlp.FinishedFile(request); ok {
 		t.Fatalf("%q was still being made out of the file next to it", path)
 	}
-	if half := ytdlp.HalfMade(request, nil); len(half) != 1 || filepath.Ext(half[0]) != ".mp3" {
-		t.Fatalf("HalfMade() = %q", half)
+	if half, sources := ytdlp.Pretenders(request, nil); !slices.Equal(half, []string{result}) || len(sources) != 0 {
+		t.Fatalf("half made: %q, sources: %q, want the short one alone", half, sources)
 	}
-	if err := os.Remove(filepath.Join(folder, "A song [ID_1-x] [MP3].webm")); err != nil {
-		t.Fatal(err)
+	// A whole one can have a copy next to it that its owner has made.
+	sound(".mp3", "6")
+	if path, ok := ytdlp.FinishedFile(request); !ok || path != result {
+		t.Fatalf("found %q, want %q", path, result)
 	}
-	if _, ok := ytdlp.FinishedFile(request); !ok {
-		t.Fatal("the finished file was not recognised")
+	if half, sources := ytdlp.Pretenders(request, nil); len(half)+len(sources) != 0 {
+		t.Fatalf("half made: %q, sources: %q, want neither", half, sources)
 	}
 	// Some sites give the same ID to different items.
 	request.Title = "Another one"
 	if path, ok := ytdlp.FinishedFile(request); ok {
 		t.Fatalf("%q was taken for another item with the same ID", path)
+	}
+}
+
+func TestANameIsKnownInEveryFormADiskGivesIt(t *testing.T) {
+	for _, test := range []struct{ title, onDisk string }{
+		{"\u0419\u043e\u0433\u0430 \u0438 caf\u00e9", "\u0418\u0306\u043e\u0433\u0430 \u0438 cafe\u0301"},
+		{"\ubd04\ub0a0 \uac00", "\u1107\u1169\u11b7\u1102\u1161\u11af \u1100\u1161"},
+	} {
+		request := ytdlp.DownloadRequest{ID: "1", Title: test.title, OutputDir: t.TempDir(), Mode: domain.MediaModeAudio}
+		end := " [1] [audio].m4a"
+		path := filepath.Join(request.OutputDir, test.onDisk+end)
+		if err := os.WriteFile(path, []byte("media"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if found, ok := ytdlp.FinishedFile(request); !ok || found != path {
+			t.Errorf("%q is there and was not found", test.title)
+		}
+		if err := os.Rename(path, path+".part"); err != nil {
+			t.Fatal(err)
+		}
+		if parts := ytdlp.UnfinishedFiles(filepath.Join(request.OutputDir, test.title+end)); !slices.Equal(parts, []string{path + ".part"}) {
+			t.Errorf("the unfinished %q was not found: %q", test.title, parts)
+		}
+		request.Title = "Something else"
+		if found, ok := ytdlp.FinishedFile(request); ok {
+			t.Errorf("%q was taken for something else", found)
+		}
 	}
 }

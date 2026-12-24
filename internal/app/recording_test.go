@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +81,38 @@ func TestARecordingGoesOnAfterItsConnectionWasLost(t *testing.T) {
 	s.requireNotDrawn("did not come back")
 	if s.downloader.runs != 2 {
 		t.Fatalf("yt-dlp ran %d times, want the lost stream asked for once more", s.downloader.runs)
+	}
+}
+
+func TestARefusalOnTheWayDoesNotEndARecording(t *testing.T) {
+	s := liveSession(t, recorded("Example 10 00.mkv", true),
+		func(string) []ytdlp.RunEvent {
+			return []ytdlp.RunEvent{logEvent("ERROR: unable to download video data: HTTP Error 403: Forbidden"), doneEvent(errors.New("exit status 1"))}
+		},
+		recorded("Example 10 05.mkv", false)).run()
+
+	s.requireScripted()
+	s.requireDrawn("Example 10 05.mkv", "the recording is in 2 files")
+	if s.downloader.runs != 3 {
+		t.Fatalf("yt-dlp ran %d times, want one after the refusal", s.downloader.runs)
+	}
+}
+
+func TestAnEndedRecordingIsKeptWhenItsFinishIsStopped(t *testing.T) {
+	const name = "Example 2026-12-24 10 00 [abc] [720p MKV]"
+	for _, left := range [][]string{{name + ".mp4"}, {name + ".mp4", name + ".temp.mp4", name + ".mkv"}, {name + ".mkv"}} {
+		s := liveSession(t, func(folder string) []ytdlp.RunEvent {
+			return []ytdlp.RunEvent{{Parsed: ytdlp.Event{Kind: ytdlp.EventName, FilePath: filepath.Join(folder, name+".mp4")}}, doneEvent(context.Canceled)}
+		})
+		s.downloader.meanwhile = func() { folderOf(t, s.outputDir, left...) }
+		s.run()
+
+		s.requireScripted()
+		s.requireDrawn("Download complete")
+		s.requireNotDrawn("ends where you stopped it")
+		if kept, err := os.ReadDir(s.outputDir); err != nil || directoryNames(kept) != name+".mkv" {
+			t.Fatalf("%q became %q (%v)", left, directoryNames(kept), err)
+		}
 	}
 }
 

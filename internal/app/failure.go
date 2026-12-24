@@ -92,15 +92,19 @@ func (e *sectionError) failure() Failure {
 	return Failure{Category: FailureChoice, NextStep: upperFirst(e.Error()) + "."}
 }
 
-// stopsQueue reports whether the next download would fail for the same reason.
-func (f Failure) stopsQueue() bool {
+// onThisMac reports whether the site has nothing to do with it.
+func (f Failure) onThisMac() bool {
 	switch f.Category {
-	case FailureDiskFull, FailureOutputDirectory, FailureNoFFmpeg, FailureOldTool, FailureNoTool,
-		FailureCookies, FailureTooMany, FailureRobot:
+	case FailureDiskFull, FailureOutputDirectory, FailureNoFFmpeg, FailureOldTool, FailureNoTool, FailureCookies:
 		return true
 	default:
 		return false
 	}
+}
+
+// stopsQueue reports whether the next download would fail for the same reason.
+func (f Failure) stopsQueue() bool {
+	return f.onThisMac() || f.Category == FailureTooMany || f.Category == FailureRobot
 }
 
 // reason is a cause of failure, told by the words yt-dlp has for it.

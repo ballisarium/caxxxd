@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,10 +28,14 @@ func (a *App) recording() bool {
 // keepRecording turns what a live stream has left into a file. Stopping is how such a
 // download ends, so it is not a cancelled one. Without anything to keep it reports a
 // cancellation.
-func (a *App) keepRecording(ctx context.Context, request ytdlp.DownloadRequest, stopped bool) (outcome, error) {
+func (a *App) keepRecording(ctx context.Context, request ytdlp.DownloadRequest, began time.Time, stopped bool) (outcome, error) {
 	var files []string
 	if len(a.begun) > 0 {
-		files = ytdlp.UnfinishedFiles(a.begun[len(a.begun)-1].name)
+		item := a.begun[len(a.begun)-1]
+		if files = ytdlp.UnfinishedFiles(item.name); len(files) == 0 {
+			// The stream was over, and yt-dlp was already at work on the file.
+			files, stopped = a.endedRecording(item, request, began), false
+		}
 	}
 	if len(files) == 0 {
 		return outcomeCancelled, context.Canceled
@@ -54,7 +59,9 @@ func (a *App) keepRecording(ctx context.Context, request ytdlp.DownloadRequest, 
 			continue
 		}
 		for _, file := range files {
-			_ = os.Remove(file)
+			if file != path {
+				_ = os.Remove(file)
+			}
 		}
 		a.completedPath = path
 		if stopped {
@@ -78,6 +85,29 @@ func (a *App) keepRecording(ctx context.Context, request ytdlp.DownloadRequest, 
 	})
 }
 
+// endedRecording finds the whole recording of a stream that ended by itself, when yt-dlp
+// was stopped on the way from there to the result. What it was making is taken away.
+func (a *App) endedRecording(item begunFile, request ytdlp.DownloadRequest, began time.Time) []string {
+	a.removeHalfWritten(item, request, began)
+	found := siblings(item.name)
+	source := stem(item.name) + strings.ToLower(filepath.Ext(item.name))
+	_, whole := found[source]
+	for path, file := range found {
+		switch {
+		case path == source || !item.touched(path, file, began) || !request.ResultIn(filepath.Ext(path)):
+		case whole:
+			_ = os.Remove(path)
+		default:
+			// yt-dlp removes the source once this is complete.
+			return []string{path}
+		}
+	}
+	if whole {
+		return []string{source}
+	}
+	return nil
+}
+
 // reconnectWaits make up about six minutes.
 var reconnectWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second,
 	time.Minute, time.Minute, time.Minute, time.Minute, time.Minute}
@@ -86,23 +116,24 @@ var reconnectWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time
 // live. What comes after a break is a file of its own.
 func (a *App) recordOn(ctx context.Context, request ytdlp.DownloadRequest) {
 	request.StillLive = true
-	args, err := ytdlp.BuildCommand(request)
-	if err != nil {
-		return
-	}
-	saved, lost := []string{a.completedPath}, true
-	for attempt := 0; lost && attempt < len(a.options.Reconnect); attempt++ {
-		if !a.waitToReconnect(ctx, a.options.Reconnect[attempt]) {
-			lost = false
+	// lost is a break nothing has been recorded after.
+	saved, lost, stopped := []string{a.completedPath}, true, false
+	for attempt := 0; lost && !stopped && attempt < len(a.options.Reconnect); attempt++ {
+		if stopped = !a.waitToReconnect(ctx, a.options.Reconnect[attempt]); stopped {
 			break
 		}
 		a.completedPath, a.logs, a.begun = "", nil, nil
 		began := time.Now()
-		result, err := a.stream(ctx, args, began)
+		request.Began = began
+		args, err := ytdlp.BuildCommand(request)
+		if err != nil {
+			break
+		}
+		result, err := a.stream(ctx, args)
 		a.removeLeftovers(began)
-		stopped := result == outcomeCancelled || ctx.Err() != nil
+		stopped = result == outcomeCancelled || ctx.Err() != nil
 		if stopped || result == outcomeFailed {
-			_, _ = a.keepRecording(ctx, request, stopped)
+			_, _ = a.keepRecording(ctx, request, began, stopped)
 		}
 		delivered := fileDelivered(a.completedPath)
 		if delivered {
@@ -110,9 +141,13 @@ func (a *App) recordOn(ctx context.Context, request ytdlp.DownloadRequest) {
 		}
 		switch {
 		case stopped:
-			lost = false
+			lost = !delivered
 		case result == outcomeFailed:
-			lost = a.explain(err).passes()
+			// Whatever the site answers now, it can be about to come back. What is wrong
+			// on this Mac is not.
+			if a.explain(err).onThisMac() {
+				stopped = true
+			}
 		default:
 			// Without a file the stream is over.
 			lost = delivered && a.lost
@@ -157,6 +192,9 @@ func (a *App) remuxAs(ctx context.Context, files []string, name string) (string,
 	}
 	if err := os.Chmod(temporary.Name(), 0o644); err != nil {
 		return "", err
+	}
+	if slices.Contains(files, name) {
+		return name, os.Rename(temporary.Name(), name)
 	}
 	return moveWithoutReplacing(temporary.Name(), name)
 }
