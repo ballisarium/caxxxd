@@ -273,3 +273,28 @@ func TestRecordHistoryFailureIsNonFatalAndCarriesHint(t *testing.T) {
 		t.Fatal("history failure queued an empty hint")
 	}
 }
+
+func TestADamagedHistoryIsKeptAndANewOneStarted(t *testing.T) {
+	app, history, _ := newHistoryTestApp(t)
+	damaged := []byte(`[{"path":"/half`)
+	if err := os.WriteFile(history.Path, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.mode = domain.MediaModeAudio
+	app.completedPath = filepath.Join(filepath.Dir(history.Path), "song.mp3")
+	if err := os.WriteFile(app.completedPath, []byte("verified media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app.recordHistory()
+
+	if entries, err := history.Load(); err != nil || len(entries) != 1 {
+		t.Fatalf("the download is not in the new history: %v, %v", entries, err)
+	}
+	if kept, err := os.ReadFile(history.Path + ".broken"); err != nil || string(kept) != string(damaged) {
+		t.Fatalf("the old history is lost: %q, %v", kept, err)
+	}
+	if len(app.pending) != 1 || !strings.Contains(app.pending[0].title, "was damaged") {
+		t.Fatalf("nothing is said about it: %+v", app.pending)
+	}
+}

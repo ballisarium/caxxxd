@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,5 +208,34 @@ func TestHistoryStoreDoesNotOverwriteCorruptHistory(t *testing.T) {
 	}
 	if string(after) != string(corrupt) {
 		t.Fatalf("corrupt history changed from %q to %q", corrupt, after)
+	}
+}
+
+func TestTwoProgramsKeepEachOthersHistory(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "history.json")
+	const each = 20
+	var group sync.WaitGroup
+	for program := range 2 {
+		for number := range each {
+			media := filepath.Join(directory, fmt.Sprintf("%d-%d.mp3", program, number))
+			if err := os.WriteFile(media, []byte("media"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			group.Go(func() {
+				if err := (HistoryStore{Path: path}).Add(HistoryEntry{Path: media}); err != nil {
+					t.Error(err)
+				}
+				if err := NewStore(filepath.Join(directory, "config.json")).Save(Default()); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	group.Wait()
+
+	entries, err := (HistoryStore{Path: path}).Load()
+	if err != nil || len(entries) != 2*each {
+		t.Fatalf("%d of %d entries are left: %v", len(entries), 2*each, err)
 	}
 }

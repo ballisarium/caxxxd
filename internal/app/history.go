@@ -43,17 +43,37 @@ func (a *App) recordHistory() {
 	if a.completedPath != "" {
 		for _, path := range slices.Backward(append([]string{a.completedPath}, a.others...)) {
 			entry.Path = path
-			err = errors.Join(err, a.historyStore().Add(entry))
+			err = errors.Join(err, a.addToHistory(entry))
 		}
 	}
 	folders, files := folders(a.playlist.files)
 	for _, folder := range folders {
 		entry.Path, entry.Items, entry.Size = folder, len(files[folder]), sizeOf(files[folder])
-		err = errors.Join(err, a.historyStore().Add(entry))
+		err = errors.Join(err, a.addToHistory(entry))
 	}
 	if err != nil {
 		a.carryHint("Download history could not be saved.")
 	}
+}
+
+// addToHistory starts a new history when the old one is damaged.
+func (a *App) addToHistory(entry config.HistoryEntry) error {
+	err := a.historyStore().Add(entry)
+	if errors.Is(err, config.ErrDamaged) && a.renew("The download history", a.historyStore().Path) {
+		err = a.historyStore().Add(entry)
+	}
+	return err
+}
+
+// renew puts a damaged file of settings aside, and says so once: the next time there
+// is a new one.
+func (a *App) renew(what, path string) bool {
+	kept, err := config.SetAside(path)
+	if err != nil {
+		return false
+	}
+	a.carry(what+" was damaged", "A new one was started. The old file is kept as "+shown(collapseHome(kept, a.options.Home)))
+	return true
 }
 
 // askHistory lets the user open a previous output or start again with its
@@ -61,7 +81,9 @@ func (a *App) recordHistory() {
 func (a *App) askHistory() (stage, error) {
 	entries, err := a.historyStore().Load()
 	if err != nil {
-		a.carryHint("Download history could not be read.")
+		if !errors.Is(err, config.ErrDamaged) || !a.renew("The download history", a.historyStore().Path) {
+			a.carryHint("Download history could not be read.")
+		}
 		return stageSource, nil
 	}
 	if len(entries) == 0 {

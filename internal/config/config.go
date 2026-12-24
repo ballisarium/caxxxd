@@ -58,7 +58,8 @@ func defaultOutputDir() string {
 }
 
 // Load reads the stored preferences. A missing file yields defaults; a
-// malformed file is reported and left untouched so the user can inspect it.
+// malformed file is reported as ErrDamaged and left untouched so the user can
+// inspect it.
 func (s Store) Load() (Config, error) {
 	payload, err := os.ReadFile(s.Path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -70,34 +71,18 @@ func (s Store) Load() (Config, error) {
 
 	value := Default()
 	if err := json.Unmarshal(payload, &value); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", s.Path, err)
+		return Config{}, fmt.Errorf("parse %s: %w: %w", s.Path, ErrDamaged, err)
 	}
 	return value, nil
 }
 
-// Save writes the preferences atomically: a private temporary file first, then
-// a rename over the real one.
+// Save writes the preferences atomically.
 func (s Store) Save(value Config) error {
-	directory := filepath.Dir(s.Path)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-
 	payload, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	payload = append(payload, '\n')
-
-	temporary := s.Path + ".tmp"
-	if err := os.WriteFile(temporary, payload, 0o600); err != nil {
-		return fmt.Errorf("write config: %w", err)
-	}
-	if err := os.Rename(temporary, s.Path); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("replace config: %w", err)
-	}
-	return nil
+	return replace(s.Path, append(payload, '\n'))
 }
 
 // ExpandHome expands a leading "~" or "~/" against home. Anything else,

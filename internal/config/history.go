@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +34,9 @@ type HistoryStore struct {
 	Path string
 }
 
-// Load reads saved history. A missing file yields an empty list. Entries whose
-// media files have since disappeared remain available to the caller.
+// Load reads saved history. A missing file yields an empty list, and one that makes
+// no sense is reported as ErrDamaged. Entries whose media files have since
+// disappeared remain available to the caller.
 func (s HistoryStore) Load() ([]HistoryEntry, error) {
 	payload, err := os.ReadFile(s.Path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -46,17 +46,12 @@ func (s HistoryStore) Load() ([]HistoryEntry, error) {
 		return nil, fmt.Errorf("read history: %w", err)
 	}
 
-	trimmed := bytes.TrimSpace(payload)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil, fmt.Errorf("parse history: expected a JSON array")
-	}
-
 	var entries []HistoryEntry
 	if err := json.Unmarshal(payload, &entries); err != nil {
-		return nil, fmt.Errorf("parse history: %w", err)
+		return nil, fmt.Errorf("parse history: %w: %w", ErrDamaged, err)
 	}
 	if entries == nil {
-		return nil, fmt.Errorf("parse history: expected a JSON array")
+		return nil, fmt.Errorf("parse history: %w: expected a JSON array", ErrDamaged)
 	}
 	return entries, nil
 }
@@ -65,6 +60,10 @@ func (s HistoryStore) Load() ([]HistoryEntry, error) {
 // regular file. The file's basename and size are read from the filesystem. An
 // entry with Items is a folder, and its Size is what the caller verified in it.
 func (s HistoryStore) Add(entry HistoryEntry) error {
+	return locked(s.Path, func() error { return s.add(entry) })
+}
+
+func (s HistoryStore) add(entry HistoryEntry) error {
 	entries, err := s.Load()
 	if err != nil {
 		return err
@@ -111,41 +110,9 @@ func (s HistoryStore) Add(entry HistoryEntry) error {
 }
 
 func (s HistoryStore) save(entries []HistoryEntry) error {
-	directory := filepath.Dir(s.Path)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return fmt.Errorf("create history directory: %w", err)
-	}
-
 	payload, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode history: %w", err)
 	}
-	payload = append(payload, '\n')
-
-	temporary, err := os.CreateTemp(directory, ".caxxxd-history-*")
-	if err != nil {
-		return fmt.Errorf("create temporary history file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer func() {
-		_ = temporary.Close()
-		_ = os.Remove(temporaryPath)
-	}()
-
-	if err := temporary.Chmod(0o600); err != nil {
-		return fmt.Errorf("set history permissions: %w", err)
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		return fmt.Errorf("write history: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		return fmt.Errorf("sync history: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close history: %w", err)
-	}
-	if err := os.Rename(temporaryPath, s.Path); err != nil {
-		return fmt.Errorf("replace history: %w", err)
-	}
-	return nil
+	return replace(s.Path, append(payload, '\n'))
 }

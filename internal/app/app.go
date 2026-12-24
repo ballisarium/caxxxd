@@ -371,7 +371,9 @@ func interrupted(ctx context.Context, work func(context.Context)) bool {
 func (a *App) loadPreferences() {
 	loaded, err := a.options.ConfigStore.Load()
 	if err != nil {
-		a.carry("Preferences could not be read", "Falling back to the built-in defaults.")
+		if !errors.Is(err, config.ErrDamaged) || !a.renew("The file with your settings", a.options.ConfigStore.Path) {
+			a.carry("Preferences could not be read", "Falling back to the built-in defaults.")
+		}
 		return
 	}
 
