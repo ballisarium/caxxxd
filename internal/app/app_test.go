@@ -300,7 +300,7 @@ func TestAMistakenTimeIsExplained(t *testing.T) {
 
 	session.requireScripted()
 	session.requireDrawn("Check the time", "has to start before 2:05",
-		"the end has to come after the start", "3:00 is past the end of the item, which is at 2:05")
+		"The end has to come after the start.", "3:00 is past the end of the item, which is at 2:05")
 }
 
 func TestTheWholeItemIsSavedUnlessAPartIsAskedFor(t *testing.T) {
