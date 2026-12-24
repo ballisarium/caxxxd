@@ -55,6 +55,16 @@ func TestYtdlpTakesTheOriginalOfACover(t *testing.T) {
 		case "/page_0.jpg":
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Content-Length", "3000")
+		case "/png_0.jpg", "/jpeg_0.jpg":
+			// The server says what it has, and breaks off when it is asked for it.
+			w.Header().Set("Content-Type", "image"+strings.TrimSuffix(r.URL.Path, "_0.jpg"))
+			w.Header().Set("Content-Length", "3000")
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte("\x89PNG"))
+			}
+		case "/png_5.jpg", "/jpeg_5.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write([]byte("a small picture"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -88,6 +98,26 @@ func TestYtdlpTakesTheOriginalOfACover(t *testing.T) {
 	} {
 		if got := order(test.cover, test.limit); got != test.wanted {
 			t.Errorf("%s: %s, want %s", test.name, got, test.wanted)
+		}
+	}
+
+	for _, kind := range []string{"png", "jpeg"} {
+		folder := t.TempDir()
+		item := filepath.Join(t.TempDir(), "item.json")
+		if err := os.WriteFile(item, []byte(`{"id":"1","title":"Song","extractor":"x","extractor_key":"X","url":"`+site.URL+`/x.mp3","ext":"mp3",
+			"thumbnails":[{"id":"cover","url":"`+site.URL+`/`+kind+`_5.jpg"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"--ignore-config", "--skip-download", "--write-thumbnail", "--load-info-json", item, "-P", folder, "-o", "Song.%(ext)s"},
+			originalArgs(DownloadRequest{Site: "Bandcamp"}, 0)...)
+		if _, err := (ExecOutputRunner{}).Output(t.Context(), "yt-dlp", args...); err != nil {
+			t.Fatal(err)
+		}
+		if picture, err := os.ReadFile(filepath.Join(folder, "Song.jpg")); err != nil || string(picture) != "a small picture" {
+			t.Errorf("after half of a %s there is no cover: %q, %v", kind, picture, err)
+		}
+		if left, err := os.ReadDir(folder); err != nil || len(left) != 1 {
+			t.Errorf("half of a %s stays next to the cover: %v, %v", kind, left, err)
 		}
 	}
 	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "caxxxd-cover-*")); len(left) != 0 {

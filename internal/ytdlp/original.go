@@ -48,7 +48,11 @@ func originalArgs(request DownloadRequest, limit int) []string {
 	if request.ListedCover || !slices.ContainsFunc(originalSites, fits) {
 		return nil
 	}
-	return []string{"--use-postprocessor", originalHelper + ":when=pre_process;limit=" + strconv.Itoa(limit)}
+	return []string{
+		"--use-postprocessor", originalHelper + ":when=pre_process;limit=" + strconv.Itoa(limit),
+		// Once more when the pictures have come, to clear up after one that has not.
+		"--use-postprocessor", originalHelper + ":when=before_dl",
+	}
 }
 
 // WithoutOriginals reports whether this yt-dlp could not take the helper that finds
