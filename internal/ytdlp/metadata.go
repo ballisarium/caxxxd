@@ -174,6 +174,10 @@ func (t *RawThumbnail) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	if strings.HasPrefix(raw.URL, "https://i.ytimg.com/") {
+		// YouTube says 1920 by 1080 of a still that is 1280 by 720.
+		raw.Width, raw.Height = 0, 0
+	}
 	*t = RawThumbnail{Width: raw.Width, Height: raw.Height, Original: raw.ID == "original", Known: hasOriginal(raw.URL)}
 	return nil
 }

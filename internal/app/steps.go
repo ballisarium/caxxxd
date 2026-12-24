@@ -514,7 +514,11 @@ func (a *App) askMode() (stage, error) {
 	case a.info.Playlist:
 		add(domain.MediaModeCover, "Cover", "the picture of every item, once if they share it")
 	case a.info.Cover.Found:
-		add(domain.MediaModeCover, "Cover", "the picture that comes with it · "+coverSize(a.info.Cover))
+		detail := "the picture that comes with it"
+		if size := coverSize(a.info.Cover); size != "" {
+			detail += " · " + size
+		}
+		add(domain.MediaModeCover, "Cover", detail)
 	}
 
 	wanted := a.mode
@@ -622,12 +626,13 @@ func (a *App) videoStart() stage {
 	return stageVideoContainer
 }
 
+// coverSize is empty when the site does not say.
 func coverSize(cover ytdlp.Cover) string {
 	if cover.Original {
 		return "original size"
 	}
 	if cover.Width <= 0 || cover.Height <= 0 {
-		return "an image file"
+		return ""
 	}
 	return fmt.Sprintf("%d×%d", cover.Width, cover.Height)
 }
@@ -1373,8 +1378,8 @@ func (a *App) reviewFields() []ui.Field {
 		}
 		if a.info.Playlist || a.info.Cover.Found {
 			cover := coverLabel(a.cover, a.audioFormat)
-			if (a.info.Cover.Original || a.info.Cover.Width > 0) && cover != "none" {
-				cover += " · " + coverSize(a.info.Cover)
+			if size := coverSize(a.info.Cover); size != "" && cover != "none" {
+				cover += " · " + size
 			}
 			add("Cover", cover)
 		}
@@ -1386,11 +1391,13 @@ func (a *App) reviewFields() []ui.Field {
 		}
 		add("Language", language)
 	case domain.MediaModeCover:
+		save := "Cover"
 		if a.info.Playlist {
-			add("Save", "Cover of every item")
-		} else {
-			add("Save", "Cover · "+coverSize(a.info.Cover))
+			save = "Cover of every item"
+		} else if size := coverSize(a.info.Cover); size != "" {
+			save += " · " + size
 		}
+		add("Save", save)
 	}
 
 	if a.options.Section != nil && a.mode != domain.MediaModeCover {

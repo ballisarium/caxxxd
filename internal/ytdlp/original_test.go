@@ -20,7 +20,7 @@ func TestACoverWithAnOriginalIsKnownByItsAddress(t *testing.T) {
 		{"Bandcamp", `[{"url":"https://f4.bcbits.com/img/a12_5.jpg"}]`, true},
 		{"a song on YouTube Music, whose cover is listed before the still", `[{"url":"` + music + `=w544-h544-l90-rj","width":544,"height":544},{"url":"https://i.ytimg.com/vi/x/maxresdefault.jpg","width":1280,"height":720}]`, true},
 		{"SoundCloud, where yt-dlp finds it", `[{"id":"t500x500","width":500,"height":500},{"id":"original","url":"https://i1.sndcdn.com/artworks-x-original.jpg"}]`, true},
-		{"a still of a video", `[{"url":"https://i.ytimg.com/vi/x/maxresdefault.jpg","width":1280,"height":720}]`, false},
+		{"a still of a video", `[{"url":"https://example.test/still.jpg","width":1280,"height":720}]`, false},
 		{"the picture of a channel", `[{"url":"` + music + `=s900-c-k-c0x00ffffff-no-rj","width":900,"height":900}]`, false},
 	} {
 		var raw RawInfo
@@ -30,6 +30,14 @@ func TestACoverWithAnOriginalIsKnownByItsAddress(t *testing.T) {
 		if cover := raw.cover(); !cover.Found || cover.Original != test.original || cover.Original == (cover.Width > 0) {
 			t.Errorf("%s: %+v, want an original: %v", test.name, cover, test.original)
 		}
+	}
+}
+
+func TestTheSizeYouTubeClaimsIsNotRepeated(t *testing.T) {
+	var raw RawInfo
+	err := json.Unmarshal([]byte(`{"thumbnails":[{"url":"https://i.ytimg.com/vi_webp/x/maxresdefault.webp","width":1920,"height":1080}]}`), &raw)
+	if cover := raw.cover(); err != nil || cover != (Cover{Found: true}) {
+		t.Fatalf("%+v (%v), want a cover of a size nobody knows", cover, err)
 	}
 }
 
