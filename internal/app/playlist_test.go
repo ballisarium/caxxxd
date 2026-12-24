@@ -3,8 +3,11 @@ package app_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,7 +23,8 @@ type playlistRunner struct{}
 func (playlistRunner) Output(_ context.Context, _ string, args ...string) ([]byte, error) {
 	if slices.Contains(args, "--flat-playlist") {
 		return []byte(`{"_type":"playlist","id":"2001","title":"Example EP","uploader":"Example Artist","extractor":"soundcloud:set",
-			"entries":[{"_type":"url","ie_key":"Soundcloud","id":"1"},{"_type":"url","ie_key":"Soundcloud","id":"2"},{"_type":"url","ie_key":"Soundcloud","id":"3"}]}`), nil
+			"entries":[{"_type":"url","ie_key":"Soundcloud","id":"1","title":"One"},{"_type":"url","ie_key":"Soundcloud","id":"2","title":"Two"},
+			{"_type":"url","ie_key":"Soundcloud","id":"3","title":"Three"}]}`), nil
 	}
 	return []byte(`{"_type":"playlist","entries":[{"id":"1","title":"One","extractor_key":"Soundcloud","duration":200,
 		"formats":[{"format_id":"http_mp3_0_0","ext":"mp3","vcodec":"none","acodec":"mp3"}]}]}`), nil
@@ -29,14 +33,16 @@ func (playlistRunner) Output(_ context.Context, _ string, args ...string) ([]byt
 func itemEvent(index int, title string, preview bool) ytdlp.RunEvent {
 	return ytdlp.RunEvent{Parsed: ytdlp.Event{
 		Kind: ytdlp.EventItem,
-		Item: ytdlp.Item{Index: index, Total: 3, Title: title, Preview: preview},
+		Item: ytdlp.Item{
+			Index: index, Position: index, Total: 3, ID: strconv.Itoa(index), Site: "Soundcloud", Title: title, Preview: preview,
+		},
 	}}
 }
 
 // playlistSession chooses the sound of the list and starts the download.
 func playlistSession(t *testing.T, downloader *fakeDownloader, extra ...answer) *session {
 	t.Helper()
-	replies := []answer{text(link), pick("Audio"), pick("Best source audio"), pick("Download")}
+	replies := []answer{text(link), pick("Audio"), pick("Original audio"), pick("Download")}
 	return newSession(t, script(append(replies, extra...)...), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}
 		o.Downloader = downloader
@@ -90,19 +96,53 @@ func TestAPlaylistIsDownloadedWhole(t *testing.T) {
 	}
 }
 
-func TestAMissingItemDoesNotHideTheSavedOnes(t *testing.T) {
+// archived returns the items a run was told to leave out.
+func archived(t *testing.T, args []string) []string {
+	t.Helper()
+	path := argumentAfter(args, "--download-archive")
+	if path == "" {
+		return nil
+	}
+	lines, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(strings.ReplaceAll(string(lines), "soundcloud ", ""))
+}
+
+func TestAMissingItemIsAskedForAgainWithoutTheSavedOnes(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "Example EP")
-	first, third := completedEvent(filepath.Join(folder, "One.mp3")), completedEvent(filepath.Join(folder, "Three.mp3"))
 	downloader := newFakeDownloader()
+	var left [][]string
+	downloader.onStart = func(args []string) { left = append(left, archived(t, args)) }
 	downloader.setScripts(
-		[]ytdlp.RunEvent{itemEvent(1, "One", false), first, logEvent("ERROR: [soundcloud] 2: not available"), doneEvent(errors.New("exit status 1"))},
-		[]ytdlp.RunEvent{itemEvent(1, "One", false), first, itemEvent(3, "Three", false), third, doneEvent(errors.New("exit status 1"))},
+		[]ytdlp.RunEvent{
+			itemEvent(1, "One", false), completedEvent(filepath.Join(folder, "One.mp3")),
+			logEvent("ERROR: [soundcloud] 2: Unable to download webpage: HTTP Error 503: Service Unavailable"), doneEvent(errors.New("exit status 1")),
+		},
+		[]ytdlp.RunEvent{
+			logEvent("ERROR: [soundcloud] 2: This track is no longer available"),
+			itemEvent(3, "Three", false), completedEvent(filepath.Join(folder, "Three.mp3")), doneEvent(errors.New("exit status 1")),
+		},
 	)
-	s := playlistSession(t, downloader, pick("Show details"), pick("Try again"), pick("Keep what was saved"), pick("Quit")).run()
+	s := playlistSession(t, downloader,
+		pick("Try the missing ones again"), pick("Show what is missing"), pick("‹ Back"), pick("Quit")).run()
 
 	s.requireScripted()
-	s.requireDrawn("Some items were not saved", "1 of 3", "2: not available", "2 of 3", "Saved in part", "2 files")
+	s.requireDrawn("Some items were not saved", "1 of 3 items", "2 files")
 	s.requireNotDrawn("Download complete")
+	if want := [][]string{nil, {"1"}}; !reflect.DeepEqual(left, want) {
+		t.Fatalf("left out %v, want %v", left, want)
+	}
+	if rows, details := s.prompter.menuFor("What is missing"), s.prompter.detailsFor("What is missing"); !slices.Equal(rows, []string{"‹ Back", "2 · Two"}) ||
+		details[1] != "media is unavailable" {
+		t.Fatalf("missing: %q %q", rows, details)
+	}
+	// An item that is gone for good is not worth another try.
+	menus := s.prompter.menusFor("What now?")
+	if menu := menus[len(menus)-1]; menu[0] != "Open folder" {
+		t.Fatalf("the first choice is %q", menu[0])
+	}
 	if entries := historyOf(t, s); len(entries) != 1 || entries[0].Items != 2 {
 		t.Fatalf("history = %+v, want the two files that are there", entries)
 	}
@@ -114,20 +154,44 @@ func TestTheReasonAnItemIsMissingOutlivesTheOutputAfterIt(t *testing.T) {
 	for range 40 {
 		events = append(events, logEvent("[download] something about the next item"))
 	}
-	events = append(events, completedEvent(filepath.Join(folder, "Two.mp3")))
+	events = append(events, completedEvent(filepath.Join(folder, "Two.mp3")), doneEvent(errors.New("exit status 1")))
 
-	failed := playlistSession(t, newFakeDownloader(append(events, doneEvent(errors.New("exit status 1")))...), pick("Show details")).run()
-	failed.requireDrawn("1 of 3 items saved, and the details say why", "1: not available")
-
+	s := playlistSession(t, newFakeDownloader(events...), pick("Show what is missing")).run()
+	s.requireDrawn("Some items were not saved", "2 of 3 items")
 	// yt-dlp can also leave an item out without a word.
-	silent := playlistSession(t, newFakeDownloader(events[1], events[len(events)-1], doneEvent(nil))).run()
-	silent.requireDrawn("Some items were not saved", "1 of 3 items saved, and yt-dlp reported no error")
-	silent.requireNotDrawn("details say why")
+	if details := s.prompter.detailsFor("What is missing"); !slices.Equal(details, []string{"", "not available", "yt-dlp gave no reason"}) {
+		t.Fatalf("reasons: %q", details)
+	}
+}
+
+func TestSongsThatAreThereAlreadyAreLeftAlone(t *testing.T) {
+	// yt-dlp would write the tags of a finished file again, over the owner's own.
+	downloader := newFakeDownloader()
+	var left []string
+	downloader.onStart = func(args []string) { left = archived(t, args) }
+	s := playlistSession(t, downloader, pick("Quit"))
+	folder := filepath.Join(s.outputDir, "Example EP [2001]")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Old title [1] [audio].opus", "Two [2] [audio].mp3", "Three [3] [MP3].mp3"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("song"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	downloader.setScript(itemEvent(3, "Three", false), completedEvent(filepath.Join(folder, "Three [3] [audio].mp3")), doneEvent(nil))
+	s.run()
+
+	s.requireScripted()
+	s.requireDrawn("Download complete", "Already there", "2 files", "1 file")
+	if !slices.Equal(left, []string{"1", "2"}) {
+		t.Fatalf("left out %v, want the two that are there", left)
+	}
 }
 
 func TestOneItemOfAListIsDownloadedAlone(t *testing.T) {
 	// The link stays that of the list, which may have grown since the lookup.
-	s := newSession(t, script(text(link), pick("Audio"), pick("Best source audio"), pick("Download"), pick("Quit")), func(o *app.Options) {
+	s := newSession(t, script(text(link), pick("Audio"), pick("Original audio"), pick("Download"), pick("Quit")), func(o *app.Options) {
 		o.Client.Runner = stubRunner{payload: []byte(`{"_type":"playlist","id":"p","title":"EP","extractor":"soundcloud:set","entries":[
 			{"id":"7","title":"Seven","extractor_key":"Soundcloud","duration":200,
 			"formats":[{"format_id":"http_mp3_0_0","ext":"mp3","vcodec":"none","acodec":"mp3"}]}]}`)}
@@ -153,20 +217,29 @@ func TestStoppingAPlaylistSaysWhatIsThere(t *testing.T) {
 		itemEvent(1, "One", false), completedEvent(filepath.Join(t.TempDir(), "Example EP", "One.mp3")),
 		itemEvent(2, "Two", false), doneEvent(context.Canceled),
 	)
-	s := playlistSession(t, downloader).run()
+	s := playlistSession(t, downloader, pick("Open folder"), pick("Continue"), pick("Quit")).run()
 
 	s.requireScripted()
-	s.requireDrawn("Download cancelled", "1 of 3 items")
-	s.requireAsked("Start?")
+	s.requireDrawn("Stopped", "1 file", "2 of 3 items")
+	if downloader.runs != 2 {
+		t.Fatalf("yt-dlp ran %d times, want the list continued", downloader.runs)
+	}
+	if entries := historyOf(t, s); len(entries) != 1 || entries[0].Items != 1 {
+		t.Fatalf("history = %+v, want the file that is there", entries)
+	}
 }
 
 func TestAPlaylistRefusesWhatBelongsToOneItem(t *testing.T) {
-	s := newSession(t, script(text(link), pick("Subtitles"), pick("‹ Back"), text(link)), func(o *app.Options) {
+	s := newSession(t, script(text(link), pick("Audio"), pick("Opus")), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}
 	}).run()
 	s.requireScripted()
-	s.requireDrawn("Subtitles come one item at a time")
-	s.requireNotAsked("Time range")
+	if menu := s.prompter.menuFor("What do you want"); slices.Contains(menu, "Subtitles") {
+		t.Fatalf("subtitles come one item at a time, and the menu is %q", menu)
+	}
+	if menu := s.prompter.menuFor("Start?"); slices.Contains(menu, "Save only a part") {
+		t.Fatalf("a playlist has no single timeline, and the menu is %q", menu)
+	}
 
 	clipped := newSession(t, script(text(link)), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}

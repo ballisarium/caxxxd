@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
@@ -16,15 +18,34 @@ type FailureCategory string
 const (
 	FailureNone            FailureCategory = ""
 	FailureInvalidURL      FailureCategory = "Invalid URL"
+	FailureUnsupported     FailureCategory = "Page not supported"
 	FailureUnavailable     FailureCategory = "Media is unavailable"
+	FailureRestricted      FailureCategory = "Not available in your country"
+	FailureProtected       FailureCategory = "Protected by DRM"
+	FailurePrivate         FailureCategory = "This item is private"
+	FailureMembers         FailureCategory = "For members only"
+	FailureSignIn          FailureCategory = "Sign-in required"
+	FailureNotStarted      FailureCategory = "Not live yet"
 	FailureNoFormats       FailureCategory = "No downloadable formats"
 	FailureNetwork         FailureCategory = "Network or site error"
+	FailureAccess          FailureCategory = "The site refused access"
+	FailureTooMany         FailureCategory = "Too many requests"
+	FailureRobot           FailureCategory = "The site suspects a bot"
 	FailureTool            FailureCategory = "yt-dlp failed"
+	FailureOldTool         FailureCategory = "yt-dlp is out of date"
+	FailureNoTool          FailureCategory = "yt-dlp could not start"
+	FailureChoice          FailureCategory = "This choice cannot be downloaded"
+	FailureNoFile          FailureCategory = "No file was saved"
+	FailureNoFFmpeg        FailureCategory = "ffmpeg is missing"
 	FailureCookies         FailureCategory = "Browser cookies unavailable"
 	FailureOutputDirectory FailureCategory = "Output directory error"
+	FailureDiskFull        FailureCategory = "Not enough disk space"
 	FailureCancelled       FailureCategory = "Download cancelled"
-	FailureProcessing      FailureCategory = "Clipping failed"
+	FailureProcessing      FailureCategory = "Processing failed"
+	FailureClipping        FailureCategory = "Clipping failed"
 	FailureSubtitles       FailureCategory = "Subtitle conversion failed"
+	FailureNoCover         FailureCategory = "No cover was saved"
+	FailureStream          FailureCategory = "The browser stream is gone"
 	FailurePartial         FailureCategory = "Some items were not saved"
 )
 
@@ -56,6 +77,131 @@ type startError struct {
 func (e *startError) Error() string { return "start yt-dlp: " + e.err.Error() }
 func (e *startError) Unwrap() error { return e.err }
 
+// explained is an error of caxxxd's own part of the work, which knows what to say.
+type explained struct {
+	failure Failure
+}
+
+func (e *explained) Error() string { return string(e.failure.Category) + ": " + e.failure.Detail }
+
+func explain(failure Failure) error { return &explained{failure: failure} }
+
+// stopsQueue reports whether the next download would fail for the same reason.
+func (f Failure) stopsQueue() bool {
+	switch f.Category {
+	case FailureDiskFull, FailureOutputDirectory, FailureNoFFmpeg, FailureOldTool, FailureNoTool,
+		FailureCookies, FailureTooMany, FailureRobot:
+		return true
+	default:
+		return false
+	}
+}
+
+// reason is a cause of failure, told by the words yt-dlp has for it.
+type reason struct {
+	signs    []string
+	category FailureCategory
+	nextStep string
+}
+
+const diskFullStep = "Free some space or choose another folder, then try again. What had arrived is kept."
+
+// reasons are in order: the first that fits is the one shown. What is wrong on
+// this Mac comes first, then what the site says about the item. What the network
+// does comes last, because other failures mention it as well.
+var reasons = []reason{
+	{[]string{"no space left on device", "disk quota exceeded"},
+		FailureDiskFull, diskFullStep},
+	{[]string{"permission denied", "operation not permitted", "read-only file system", "unable to create directory", "file name too long", "input/output error"},
+		FailureOutputDirectory, "caxxxd could not write to that folder. Pick another one from the review step."},
+	{[]string{"ffmpeg not found", "ffmpeg is not installed", "ffprobe not found", "ffprobe and ffmpeg not found"},
+		FailureNoFFmpeg, "Install it with brew install ffmpeg, then try again."},
+	{[]string{"no such option", "invalid postprocessor"},
+		FailureOldTool, "This version does not know an option caxxxd needs. Update it: brew upgrade yt-dlp"},
+	{[]string{"postprocessing:", "conversion failed", "merging formats"},
+		FailureProcessing, "The download arrived, but ffmpeg could not finish the file. The details say why. Another format may work."},
+
+	{[]string{"not a bot", "captcha", "anti-bot"},
+		FailureRobot, "Wait a while, or choose your signed-in browser with caxxxd --cookies."},
+	{[]string{"confirm your age", "age-restricted", "age restricted"},
+		FailureSignIn, "The item has an age limit. Choose a browser where you are signed in with caxxxd --cookies."},
+	{[]string{"in your country", "geo restriction", "geo-restricted", "from your location", "in your region"},
+		FailureRestricted, "The site does not offer this item where you are."},
+	{[]string{"drm protect", "drm-protect", "protected by drm", "is drm"},
+		FailureProtected, "This item is copy-protected and cannot be downloaded."},
+	{[]string{"will begin in", "premieres in", "not currently live", "has not started", "is upcoming", "is offline"},
+		FailureNotStarted, "Try again once it has started."},
+	{[]string{"private video", "video is private", "is private"},
+		FailurePrivate, "Only people its owner invited can open it. If you are one, choose your signed-in browser with caxxxd --cookies."},
+	{[]string{"members-only", "join this channel", "for members", "subscribers only", "premium"},
+		FailureMembers, "If you are a member, choose your signed-in browser with caxxxd --cookies."},
+	{[]string{"--cookies", "registered users", "are needed", "login required", "log in to", "logged in", "logged-in", "sign in"},
+		FailureSignIn, "Open the item in your browser and sign in if asked, then choose that browser with caxxxd --cookies."},
+	{[]string{"http error 429", "too many requests", "rate-limit", "rate limit"},
+		FailureTooMany, "The site asks to slow down. Wait a few minutes and try again."},
+	{[]string{"http error 401", "http error 403", "403 forbidden", "ip address is blocked", "access denied"},
+		FailureAccess, "Update yt-dlp (brew upgrade yt-dlp), or choose your signed-in browser with caxxxd --cookies and try again."},
+	{[]string{"http error 5"},
+		FailureNetwork, "The site has a problem of its own. Try again later."},
+	{[]string{"unavailable", "is not available", "no longer available", "not available anymore", "has been removed", "been deleted",
+		"does not exist", "has ended", "not found", "http error 404", "http error 410"},
+		FailureUnavailable, "It was removed, or the link is wrong."},
+	{[]string{"unsupported url"},
+		FailureUnsupported, "Paste the link of the media itself, or try Web page · beta."},
+	{[]string{"no video formats", "no video could be found", "no media found", "there is no video", "no downloadable formats"},
+		FailureNoFormats, "There is no video or audio behind this link. Try the address of the page it plays on."},
+
+	{[]string{"certificate", "[ssl:"},
+		FailureNetwork, "There is no secure connection to the site. Check the address."},
+	{[]string{"failed to resolve", "name resolution", "network is unreachable", "no route to host", "nodename nor servname"},
+		FailureNetwork, "The site could not be reached. Check your connection and the address."},
+	{[]string{"timed out", "timeout"},
+		FailureNetwork, "The site did not answer in time. Check your connection and try again."},
+	{[]string{"connection", "http error", "unable to download", "temporary failure"},
+		FailureNetwork, "Check your connection and try again."},
+}
+
+// classify finds the reason in what yt-dlp wrote.
+func classify(detail string) (Failure, bool) {
+	text := errorText(detail)
+	if cookieProblem(text) {
+		return cookieFailure(detail), true
+	}
+	text = quotedPath.ReplaceAllString(text, "")
+	for _, reason := range reasons {
+		if containsAny(text, reason.signs...) {
+			return Failure{Category: reason.category, NextStep: reason.nextStep, Detail: detail}, true
+		}
+	}
+	return Failure{Detail: detail}, false
+}
+
+// quotedPath is a file name inside an error. A title can hold any word at all, so
+// it must not be read as part of the reason.
+var quotedPath = regexp.MustCompile(`'[^'\n]*/[^'\n]*'|"[^"\n]*/[^"\n]*"`)
+
+// errorText keeps what yt-dlp calls an error, in lower case, or everything when it
+// calls nothing that.
+func errorText(detail string) string {
+	var lines []string
+	inError := false
+	for _, line := range strings.Split(detail, "\n") {
+		switch {
+		case reportsError(line):
+			inError = true
+		case strings.HasPrefix(line, "WARNING:"), strings.HasPrefix(line, "["):
+			inError = false
+		}
+		if inError {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		lines = []string{detail}
+	}
+	return strings.ToLower(strings.ReplaceAll(strings.Join(lines, "\n"), "\u2019", "'"))
+}
+
 // classifyMetadataError turns an opaque yt-dlp failure into a category the
 // user can act on. The raw output is kept for the details section.
 func classifyMetadataError(err error) Failure {
@@ -71,46 +217,55 @@ func classifyMetadataError(err error) Failure {
 	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
 		detail = strings.TrimSpace(string(exitErr.Stderr))
 	}
-	haystack := strings.ToLower(detail)
-
-	switch {
-	case cookieProblem(haystack):
-		return cookieFailure(detail)
-	case containsAny(haystack, "403 forbidden", "http error 403", "sign in to confirm"):
-		return accessFailure(detail)
-	case siteWantsCookies(haystack):
-		return siteCookiesFailure(detail)
-	case errors.Is(err, ytdlp.ErrNoFormats):
-		return Failure{
-			Category: FailureNoFormats,
-			NextStep: "Nothing downloadable was offered for this link. Try the original page URL.",
-			Detail:   detail,
-		}
-	case strings.Contains(haystack, "invalid url"), strings.Contains(haystack, "unsupported url"):
+	if errors.Is(err, ytdlp.ErrInvalidURL) {
 		return Failure{
 			Category: FailureInvalidURL,
 			NextStep: "Check the link and paste the full address, including https://",
 			Detail:   detail,
 		}
-	case containsAny(haystack, "video unavailable", "private video", "members-only", "has been removed", "sign in to confirm", "drm"):
-		return Failure{
-			Category: FailureUnavailable,
-			NextStep: "This item cannot be fetched without an account, or it no longer exists.",
-			Detail:   detail,
-		}
-	case containsAny(haystack, "unable to download webpage", "http error", "connection", "network", "timed out", "temporary failure", "name resolution", "ssl"):
-		return Failure{
-			Category: FailureNetwork,
-			NextStep: "Check your connection and try the link again.",
-			Detail:   detail,
-		}
-	default:
-		return Failure{
-			Category: FailureTool,
-			NextStep: "yt-dlp could not read this link. Updating it often helps: brew upgrade yt-dlp",
-			Detail:   detail,
-		}
 	}
+	if failure, ok := classify(detail); ok {
+		return failure
+	}
+	return Failure{
+		Category: FailureTool,
+		NextStep: "yt-dlp could not read this link. Updating it often helps: brew upgrade yt-dlp",
+		Detail:   detail,
+	}
+}
+
+// explain finds out what went wrong with a run.
+func (a *App) explain(err error) Failure {
+	var known *explained
+	if errors.As(err, &known) {
+		return known.failure
+	}
+	failure := classifyDownloadError(err, a.logs)
+	switch {
+	case failure.Category == FailureProcessing && a.noSpaceLeft():
+		// ffmpeg does not pass on why it could not write.
+		failure.Category, failure.NextStep = FailureDiskFull, diskFullStep
+	case errors.Is(err, errNotDelivered):
+		if failure.Category == FailureTool {
+			failure.Category = FailureNoFile
+			failure.NextStep = "yt-dlp finished, but there is no file. Try again, or choose another format."
+		}
+	case a.capture != nil && failure.goneAddress():
+		failure.Category = FailureStream
+		failure.NextStep = "This link has expired or belongs to the page. Play or reload it in the browser, then choose the stream again."
+	}
+	return failure
+}
+
+// goneAddress reports whether the site turned down the address itself.
+func (f Failure) goneAddress() bool {
+	return containsAny(strings.ToLower(f.Detail), "http error 403", "http error 404", "http error 410")
+}
+
+// noSpaceLeft reports whether the disk has less room than the download needs.
+func (a *App) noSpaceLeft() bool {
+	free, err := a.options.FreeSpace(a.outputDir)
+	return err == nil && free < max(minimumSpace, a.expectedSize())
 }
 
 // classifyDownloadError maps a failed run onto a category the user can act on.
@@ -126,6 +281,11 @@ func classifyDownloadError(err error, logs []string) Failure {
 
 	var outputErr *outputDirError
 	if errors.As(err, &outputErr) {
+		if errors.Is(err, syscall.ENOSPC) {
+			failure, _ := classify(syscall.ENOSPC.Error())
+			failure.Detail = err.Error()
+			return failure
+		}
 		return Failure{
 			Category: FailureOutputDirectory,
 			NextStep: "caxxxd could not use that folder. Pick another one from the review step.",
@@ -136,8 +296,8 @@ func classifyDownloadError(err error, logs []string) Failure {
 	var launchErr *startError
 	if errors.As(err, &launchErr) {
 		return Failure{
-			Category: FailureTool,
-			NextStep: "caxxxd could not start yt-dlp. Check that it is still installed and on your PATH.",
+			Category: FailureNoTool,
+			NextStep: "Check that it is still installed: brew install yt-dlp",
 			Detail:   err.Error(),
 		}
 	}
@@ -145,44 +305,20 @@ func classifyDownloadError(err error, logs []string) Failure {
 		return Failure{Category: FailureCancelled, NextStep: "Nothing was kept.", Detail: detail}
 	}
 
-	haystack := strings.ToLower(detail)
-	switch {
-	case cookieProblem(haystack):
-		return cookieFailure(detail)
-	case containsAny(haystack, "403 forbidden", "http error 403", "sign in to confirm"):
-		return accessFailure(detail)
-	case siteWantsCookies(haystack):
-		return siteCookiesFailure(detail)
-	case containsAny(haystack, "video unavailable", "private video", "members-only", "has been removed", "sign in to confirm", "drm"):
-		return Failure{
-			Category: FailureUnavailable,
-			NextStep: "This item cannot be downloaded without an account, or it no longer exists.",
-			Detail:   detail,
-		}
-	case containsAny(haystack, "requested format is not available", "no video formats"):
+	if strings.Contains(errorText(detail), "requested format is not available") {
 		return Failure{
 			Category: FailureNoFormats,
 			NextStep: "That exact combination is not offered. Try another quality or container.",
 			Detail:   detail,
 		}
-	case containsAny(haystack, "unable to download", "http error", "connection", "network", "timed out", "temporary failure", "name resolution", "ssl"):
-		return Failure{
-			Category: FailureNetwork,
-			NextStep: "Check your connection and try again.",
-			Detail:   detail,
-		}
-	case containsAny(haystack, "permission denied", "read-only file system", "no such file or directory"):
-		return Failure{
-			Category: FailureOutputDirectory,
-			NextStep: "caxxxd could not write to that folder. Pick another one from the review step.",
-			Detail:   detail,
-		}
-	default:
-		return Failure{
-			Category: FailureTool,
-			NextStep: "yt-dlp stopped with an error. The details say why; updating often helps: brew upgrade yt-dlp",
-			Detail:   detail,
-		}
+	}
+	if failure, ok := classify(detail); ok {
+		return failure
+	}
+	return Failure{
+		Category: FailureTool,
+		NextStep: "yt-dlp stopped with an error. The details say why; updating often helps: brew upgrade yt-dlp",
+		Detail:   detail,
 	}
 }
 
@@ -209,54 +345,19 @@ func cookieProblem(detail string) bool {
 	return false
 }
 
-// siteWantsCookies reports whether the site itself asked for a browser session.
-// Only error lines count: yt-dlp gives the same hint in harmless warnings.
-func siteWantsCookies(detail string) bool {
-	for _, line := range strings.Split(detail, "\n") {
-		if strings.Contains(line, "error:") && containsAny(line, "--cookies", "cookies (not necessarily logged in) are needed") {
-			return true
-		}
-	}
-	return false
-}
-
-func siteCookiesFailure(detail string) Failure {
-	return Failure{Category: FailureUnavailable,
-		NextStep: "The site wants a browser session. Open this item in your browser and sign in if asked, then choose that browser with caxxxd --cookies.",
-		Detail:   detail}
-}
-
-func accessFailure(detail string) Failure {
-	category := FailureNetwork
-	if strings.Contains(strings.ToLower(detail), "sign in to confirm") {
-		category = FailureUnavailable
-	}
-	return Failure{Category: category,
-		NextStep: "The site refused access. Update yt-dlp (brew upgrade yt-dlp), or choose your signed-in browser with caxxxd --cookies and try again.",
-		Detail:   detail}
-}
-
-func classifyProcessingError(err error) Failure {
-	detail := "ffmpeg could not finalize the clipped file"
-	if err != nil {
-		detail = strings.TrimSpace(err.Error())
-	}
+func classifyClipError(err error, kept string) Failure {
 	return Failure{
-		Category: FailureProcessing,
-		NextStep: "The section was downloaded, but ffmpeg could not finalize it. Try the same section again.",
-		Detail:   detail,
+		Category: FailureClipping,
+		NextStep: "The part has arrived, but ffmpeg could not cut it exactly. It is kept as " + kept,
+		Detail:   strings.TrimSpace(err.Error()),
 	}
 }
 
 func classifyTranscriptError(err error) Failure {
-	detail := "caxxxd could not create the transcript"
-	if err != nil {
-		detail = strings.TrimSpace(err.Error())
-	}
 	return Failure{
 		Category: FailureSubtitles,
-		NextStep: "The subtitle track was downloaded, but caxxxd could not turn it into plain text. Try the same track again.",
-		Detail:   detail,
+		NextStep: "The subtitle track was downloaded, but caxxxd could not turn it into text. Try the same track again.",
+		Detail:   strings.TrimSpace(err.Error()),
 	}
 }
 

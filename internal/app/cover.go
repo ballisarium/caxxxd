@@ -1,0 +1,135 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/jpeg" // the formats a cover is saved in
+	_ "image/png"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// isPicture reports whether the file can be drawn. A site can answer with a page
+// where the picture should be.
+func isPicture(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	picture, _, err := image.DecodeConfig(file)
+	return err == nil && picture.Width > 0 && picture.Height > 0
+}
+
+// finishCovers takes the pictures out of the private folder they were loaded into.
+func (a *App) finishCovers(private string) error {
+	if len(a.covers) == 0 {
+		return explain(Failure{
+			Category: FailureNoCover,
+			NextStep: "The site names a picture, but it did not load. Try again later.",
+			Detail:   strings.Join(a.logs, "\n"),
+		})
+	}
+	for index, source := range a.covers {
+		relative, err := filepath.Rel(private, source)
+		if err != nil || !filepath.IsLocal(relative) {
+			return fmt.Errorf("yt-dlp saved a cover outside its folder: %s", source)
+		}
+		target := filepath.Join(a.outputDir, relative)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return &outputDirError{err: err}
+		}
+		if a.covers[index], err = moveWithoutReplacing(source, target); err != nil {
+			return fmt.Errorf("save cover: %w", err)
+		}
+	}
+	if !a.info.Playlist {
+		a.completedPath = a.covers[0]
+		return nil
+	}
+	err := a.settleCovers()
+	for _, cover := range a.covers {
+		if !slices.Contains(a.playlist.files, cover) {
+			a.playlist.files = append(a.playlist.files, cover)
+		}
+	}
+	return err
+}
+
+// settleCovers keeps one cover file in a folder where all pictures are the same,
+// as they are on an album.
+func (a *App) settleCovers() error {
+	folders := map[string][]int{}
+	for index, path := range a.covers {
+		folder := filepath.Dir(path)
+		folders[folder] = append(folders[folder], index)
+	}
+	for folder, members := range folders {
+		first := a.covers[members[0]]
+		shared := filepath.Join(folder, "cover"+strings.ToLower(filepath.Ext(first)))
+		_, err := os.Lstat(shared)
+		there := err == nil
+		if !there && (len(members) < 2 || !errors.Is(err, fs.ErrNotExist)) {
+			continue
+		}
+
+		same := !there || sameContent(first, shared)
+		for _, index := range members {
+			same = same && sameContent(first, a.covers[index])
+		}
+		if !same {
+			continue
+		}
+		if !there {
+			if err := os.Rename(first, shared); err != nil {
+				return fmt.Errorf("save cover: %w", err)
+			}
+		}
+		for _, index := range members {
+			if path := a.covers[index]; path != shared {
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("remove a second copy of the cover: %w", err)
+				}
+			}
+			a.covers[index] = shared
+		}
+	}
+	return nil
+}
+
+// moveWithoutReplacing gives a file its name, or the same name with a number when
+// another file has it already. The same file is not kept twice.
+func moveWithoutReplacing(source, target string) (string, error) {
+	extension := filepath.Ext(target)
+	base := strings.TrimSuffix(target, extension)
+	for number := 2; ; number++ {
+		_, err := os.Lstat(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			return target, os.Rename(source, target)
+		}
+		if err != nil {
+			return "", err
+		}
+		if sameContent(source, target) {
+			return target, os.Remove(source)
+		}
+		target = fmt.Sprintf("%s %d%s", base, number, extension)
+	}
+}
+
+func sameContent(first, second string) bool {
+	if first == second {
+		return true
+	}
+	one, err := os.ReadFile(first)
+	if err != nil {
+		return false
+	}
+	two, err := os.ReadFile(second)
+	return err == nil && bytes.Equal(one, two)
+}

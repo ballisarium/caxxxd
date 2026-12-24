@@ -27,7 +27,7 @@ func TestRunningBrowserUsesConnectedSessionAndStableMediaID(t *testing.T) {
 	s := newSession(t, script(pick("Web page"), text("https://example.test/player"), pick("My running Chrome"), pick("1 · MP4"), pick("‹ Back"), pick("‹ Back"), pick("Quit")), func(o *app.Options) {
 		o.ConnectBrowser = func(context.Context, string, int) (browser.Capture, error) { connected = true; return capture, nil }
 	})
-	s.prompter.autoSource, s.prompter.autoWholeVideo = false, false
+	s.prompter.autoSource = false
 	s.run()
 	s.requireScripted()
 	if !connected || capture.selected != 7 || !capture.closed {
@@ -81,14 +81,14 @@ func TestACapturedLengthIsEnoughToClip(t *testing.T) {
 	capture := &fakeCapture{items: []browser.Candidate{{ID: 3, Kind: "MP3", Host: "media.example.test", Duration: 60}}}
 	s := newSession(t, script(
 		pick("Web page"), text("https://example.test/player"), pick("Separate browser"), pick("1 · MP3"),
-		pick("Choose a range"), text("10"), text("20"), pick("Use this clip"),
-		pick("Audio"), pick("Best source audio"), pick("Download"), pick("Quit"),
+		pick("Audio"), pick("Original audio"),
+		pick("Save only a part"), text("10"), text("20"), pick("Download"), pick("Quit"),
 	), func(o *app.Options) {
 		o.Client.Runner = stubRunner{payload: []byte(`{"id":"clip","title":"Browser media","extractor_key":"Generic",
 			"formats":[{"format_id":"0","ext":"mp3","vcodec":"none","acodec":"mp3"}]}`)}
 		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
 	})
-	s.prompter.autoSource, s.prompter.autoWholeVideo = false, false
+	s.prompter.autoSource = false
 	s.run()
 
 	s.requireScripted()
@@ -117,7 +117,7 @@ func TestBackFromCapturedMediaReturnsToTheStreamList(t *testing.T) {
 	), func(o *app.Options) {
 		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
 	})
-	s.prompter.autoSource, s.prompter.autoWholeVideo = false, false
+	s.prompter.autoSource = false
 	s.run()
 	s.requireScripted()
 	if len(s.prompter.menusFor("Captured media")) != 2 || !capture.closed {
@@ -134,7 +134,7 @@ func TestCapturedVariantsExposeMetadataAndSelectTheirStableID(t *testing.T) {
 		pick("1 · HLS"), pick("2 · HLS"), pick("‹ Back"), pick("‹ Back"), pick("Quit")), func(o *app.Options) {
 		o.OpenBrowser = func(context.Context, string) (browser.Capture, error) { return capture, nil }
 	})
-	s.prompter.autoSource, s.prompter.autoWholeVideo = false, false
+	s.prompter.autoSource = false
 	s.run()
 	s.requireScripted()
 	if capture.selected != 4 || len(s.prompter.menusFor("Streams for this video")) != 1 {

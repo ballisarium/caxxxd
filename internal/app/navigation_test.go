@@ -11,23 +11,21 @@ func TestCanceledPromptsReturnToTheirOwningScreen(t *testing.T) {
 	backText := answer{kind: answerText, err: app.ErrBack}
 	backMenu := answer{kind: answerChoice, err: app.ErrBack}
 	for _, tc := range []struct {
-		name      string
-		replies   []answer
-		rangeFlow bool
+		name    string
+		replies []answer
 	}{
-		{"URL", []answer{pick("Media URL"), backText, pick("Quit")}, false},
-		{"web page", []answer{pick("Web page"), backText, pick("Quit")}, false},
-		{"browser port", []answer{pick("Web page"), text("https://example.test/player"), pick("Chrome debugging port"), backText, pick("‹ Back"), backText, pick("Quit")}, false},
-		{"clip start", []answer{pick("Media URL"), text("https://example.test/video"), pick("Choose a range"), backText, pick("‹ Back"), backText, pick("Quit")}, true},
-		{"clip end", []answer{pick("Media URL"), text("https://example.test/video"), pick("Choose a range"), text("0"), backText, backText, pick("‹ Back"), backText, pick("Quit")}, true},
-		{"clip confirmation", []answer{pick("Media URL"), text("https://example.test/video"), pick("Choose a range"), text("0"), text("20"), backMenu, pick("‹ Back"), backText, pick("Quit")}, true},
-		{"folder", []answer{pick("Media URL"), text("https://example.test/video"), pick("Video"), pick("Best available"), pick("MKV"), pick("Change download folder"), backText, pick("Quit")}, false},
-		{"lossy confirmation", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("WAV"), backMenu, pick("MP3"), pick("Quit")}, false},
+		{"URL", []answer{pick("Media URL"), backText, pick("Quit")}},
+		{"web page", []answer{pick("Web page"), backText, pick("Quit")}},
+		{"browser port", []answer{pick("Web page"), text("https://example.test/player"), pick("Chrome debugging port"), backText, pick("‹ Back"), backText, pick("Quit")}},
+		{"clip start", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), backText, pick("Quit")}},
+		{"clip end", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), text("5"), backText, backText, pick("Quit")}},
+		{"cover", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Cover"), pick("‹ Back"), pick("Quit")}},
+		{"folder", []answer{pick("Media URL"), text("https://example.test/video"), pick("Video"), pick("Best available"), pick("MKV"), pick("Change download folder"), backText, pick("Quit")}},
+		{"lossy confirmation", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("WAV"), backMenu, pick("MP3"), pick("Quit")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompter := script(tc.replies...)
 			prompter.autoSource = false
-			prompter.autoWholeVideo = !tc.rangeFlow
 			session := newSession(t, prompter).run()
 			session.requireScripted()
 			if session.downloader.runs != 0 {

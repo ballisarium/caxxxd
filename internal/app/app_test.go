@@ -112,39 +112,27 @@ func TestDependencyCheckLooksAgainOnDemand(t *testing.T) {
 	session.requireScripted()
 }
 
-func TestInitialURLIsOfferedAsThePrefilledAnswer(t *testing.T) {
-	const link = "https://www.youtube.com/watch?v=abc123"
+func TestALinkFromTheCommandLineIsOpenedAtOnce(t *testing.T) {
+	session := newSession(t, script(pick("Quit")), func(options *app.Options) {
+		options.InitialURL = "www.youtube.com/watch?v=abc123"
+	})
+	session.prompter.answers = nil
+	session.run()
 
-	session := newSession(t, script(text("")), func(options *app.Options) {
-		options.InitialURL = link
-	}).run()
-
-	if len(session.prompter.prefills) == 0 || session.prompter.prefills[0] != link {
-		t.Fatalf("link prompt prefilled with %v, want %q", session.prompter.prefills, link)
-	}
 	session.requireDrawn("Example Video")
+	session.requireNotAsked("Paste a media URL")
+	session.requireAsked("What do you want out of it?")
 }
 
 func TestGoingBackToTheLinkOffersTheOneAlreadyLoaded(t *testing.T) {
 	const link = "https://www.youtube.com/watch?v=abc123"
 
-	session := newSession(t, script(
-		text(""),
-		pick("Whole video"),
-		pick("‹ Back"),
-		pick("‹ Back"),
-		text(""),
-	), func(options *app.Options) {
+	session := newSession(t, script(pick("‹ Back"), text("")), func(options *app.Options) {
 		options.InitialURL = link
-	})
-	session.prompter.autoWholeVideo = false
-	session.run()
+	}).run()
 
-	if len(session.prompter.prefills) != 2 {
-		t.Fatalf("the link was asked %d times, want 2", len(session.prompter.prefills))
-	}
-	if session.prompter.prefills[1] != link {
-		t.Fatalf("second link prompt prefilled with %q, want the loaded link", session.prompter.prefills[1])
+	if len(session.prompter.prefills) != 1 || session.prompter.prefills[0] != link {
+		t.Fatalf("the link prompt was prefilled with %q, want the loaded link once", session.prompter.prefills)
 	}
 	session.requireScripted()
 }
@@ -190,7 +178,7 @@ func TestMetadataFailureIsClassifiedWithADetailOnDemand(t *testing.T) {
 	session.requireDrawn(
 		"That link did not resolve",
 		"Media is unavailable",
-		"cannot be fetched without an account",
+		"It was removed, or the link is wrong.",
 		"ERROR: Video unavailable",
 	)
 	session.requireScripted()
@@ -242,7 +230,7 @@ func TestSectionIsShownAndPassedToDownloader(t *testing.T) {
 	if session.err != nil {
 		t.Fatalf("Run() = %v, want nil", session.err)
 	}
-	session.requireDrawn("Time range", "0:30-1:20")
+	session.requireDrawn("Part", "0:30 – 1:20 · 0:50 long")
 	session.requireNotAsked("Time range")
 	session.requireArgs("--download-sections", "*0:30-1:20")
 	session.requireScripted()
@@ -261,137 +249,82 @@ func TestBackKeepsTheSectionGivenOnTheCommandLine(t *testing.T) {
 	session.requireArgs("--download-sections", "*0:30-1:20")
 }
 
-func TestInteractiveWholeVideoKeepsTheFullDownload(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("Whole video"),
-		pick("Video"),
-		pick("Best available"),
-		pick("MKV"),
-		pick("Download"),
-		pick("Quit"),
-	))
-	session.prompter.autoWholeVideo = false
-	session.run()
-
-	session.requireScripted()
-	session.requireAsked("Time range")
-	session.requireNotDrawn("Time range: ")
-	session.requireArgs("-f", "bv*+ba/b[vcodec!~=?'^none']")
+// clipped is a video on its review, with the answers given there.
+func clipped(answers ...answer) []answer {
+	base := []answer{text(link), pick("Video"), pick("Best available"), pick("MKV")}
+	return append(append(base, answers...), pick("Download"), pick("Quit"))
 }
 
-func TestInteractiveRangeIsValidatedShownAndDownloaded(t *testing.T) {
-	trimmer := &fakeTrimmer{}
-	session := newSession(t, script(
-		text(link),
-		pick("Choose a range"),
-		text("30"),
-		text("01:20"),
-		pick("Use this clip"),
-		pick("Video"),
-		pick("Best available"),
-		pick("MKV"),
-		pick("Download"),
-		pick("Quit"),
-	), func(options *app.Options) {
-		options.Trimmer = trimmer
-	})
-	session.prompter.autoWholeVideo = false
-	session.run()
+func TestAPartIsChosenOnTheReview(t *testing.T) {
+	tests := []struct {
+		name    string
+		answers []answer
+		want    string
+	}{
+		{"both ends", []answer{pick("Save only a part"), text("30"), text("01:20")}, "*0:30-1:20"},
+		{"both ends at once", []answer{pick("Save only a part"), text("30-1:20")}, "*0:30-1:20"},
+		// The fixture lasts 125.4 seconds, and the last of them is wanted too.
+		{"a blank end", []answer{pick("Save only a part"), text("100"), text("")}, "*1:40-2:06"},
+		{"after a mistake", []answer{
+			pick("Save only a part"), text("not a time"), text("3:00"), text("0:30"), text("20"), text("3:00"), text("1:20"),
+		}, "*0:30-1:20"},
+		{"changed later", []answer{
+			pick("Save only a part"), text("0:30"), text("1:20"),
+			pick("Change the part"), pick("Change the times"), text("0:40"), text("1:10"),
+		}, "*0:40-1:10"},
+		{"kept when a change is given up", []answer{
+			pick("Save only a part"), text("0:30"), text("1:20"),
+			pick("Change the part"), pick("Change the times"), text("0:40"), {kind: answerText, err: app.ErrBack}, {kind: answerText, err: app.ErrBack},
+		}, "*0:30-1:20"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			trimmer := &fakeTrimmer{}
+			session := newSession(t, script(clipped(test.answers...)...), func(options *app.Options) {
+				options.Trimmer = trimmer
+			}).run()
 
-	session.requireScripted()
-	session.requireDrawn("Time range", "0:30-1:20")
-	session.requireAsked("Start at")
-	session.requireAsked("End at")
-	session.requireAsked("Confirm this clip?")
-	session.requireDrawn("1 / 3", "2 / 3", "3 / 3", "0:50")
-	session.requireArgs("--download-sections", "*0:30-1:20")
-	if trimmer.section != (domain.TimeRange{Start: 30, End: 80}) {
-		t.Fatalf("trimmer section = %#v, want 30-80", trimmer.section)
+			session.requireScripted()
+			session.requireArgs("--download-sections", test.want)
+			if got := trimmer.section.Selector(); got != test.want {
+				t.Fatalf("trimmed to %s, want %s", got, test.want)
+			}
+		})
 	}
 }
 
-func TestInteractiveRangeRetriesInvalidInput(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("Choose a range"),
-		text("not a time"),
-		text("00:30"),
-		text("20"),
-		text("03:00"),
-		text("01:20"),
-		pick("Use this clip"),
-		pick("Video"),
-		pick("Best available"),
-		pick("MKV"),
-		pick("Quit"),
-	))
-	session.prompter.autoWholeVideo = false
-	session.run()
+func TestAMistakenTimeIsExplained(t *testing.T) {
+	session := newSession(t, script(clipped(
+		pick("Save only a part"), text("3:00"), text("0:30"), text("20"), text("3:00"), text("1:20"),
+	)...)).run()
 
 	session.requireScripted()
-	session.requireDrawn("Check the time", "section start must be before section end", "section end 3:00 exceeds video duration")
-	if session.downloader.runs != 0 {
-		t.Fatalf("downloader ran %d times after invalid input, want zero", session.downloader.runs)
+	session.requireDrawn("Check the time", "has to start before 2:05",
+		"section start must be before section end", "section end 3:00 exceeds video duration")
+}
+
+func TestTheWholeItemIsSavedUnlessAPartIsAskedFor(t *testing.T) {
+	session := newSession(t, script(clipped(
+		pick("Save only a part"), text("30"), text("80"), pick("Change the part"), pick("Save all of it"),
+	)...)).run()
+
+	session.requireScripted()
+	for _, argument := range session.downloader.args {
+		if argument == "--download-sections" {
+			t.Fatal("the part that was given up is still asked for")
+		}
 	}
 }
 
-func TestInteractiveRangeCanBeChangedFromReview(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("Choose a range"),
-		text("00:30"),
-		text("01:20"),
-		pick("Use this clip"),
-		pick("Video"),
-		pick("Best available"),
-		pick("MKV"),
-		pick("Change time range"),
-		pick("Choose a range"),
-		text("00:40"),
-		text("01:10"),
-		pick("Use this clip"),
-		pick("Download"),
-		pick("Quit"),
-	))
-	session.prompter.autoWholeVideo = false
-	session.run()
+func TestALinkToAMomentStartsThePartThere(t *testing.T) {
+	session := newSession(t, script(clipped(pick("Save only a part"), text(""), text("1:20"))...), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: []byte(`{
+			"id":"abc","title":"Example","duration":125.4,"start_time":42,"formats":[
+			{"format_id":"1","height":720,"vcodec":"avc1","acodec":"none"},{"format_id":"2","vcodec":"none","acodec":"opus"}]}`)}}
+	}).run()
 
 	session.requireScripted()
-	session.requireArgs("--download-sections", "*0:40-1:10")
-	if strings.Contains(strings.Join(session.downloader.args, " "), "*0:30-1:20") {
-		t.Fatalf("downloader kept the old range: %v", session.downloader.args)
-	}
-}
-
-func TestInteractiveRangeBackReturnsToTheURL(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("‹ Back"),
-		text(link),
-		pick("‹ Back"),
-	))
-	session.prompter.autoWholeVideo = false
-	session.run()
-
-	session.requireScripted()
-	if count := strings.Count(strings.Join(session.prompter.questions, "\n"), "Paste a media URL"); count != 3 {
-		t.Fatalf("URL prompt appeared %d times, want 3 after two range-menu backs", count)
-	}
-}
-
-func TestCancellingRangeEditsKeepsTheConfirmedClip(t *testing.T) {
-	session := newSession(t, script(
-		text(link), pick("Choose a range"), text("30"), text("80"), pick("Use this clip"),
-		pick("Video"), pick("Best available"), pick("MKV"),
-		pick("Change time range"), pick("Choose a range"), text("40"), text("70"),
-		pick("Change end"), text("75"), pick("Cancel changes"),
-		pick("Download"), pick("Quit"),
-	))
-	session.prompter.autoWholeVideo = false
-	session.run()
-	session.requireScripted()
-	session.requireArgs("--download-sections", "*0:30-1:20")
+	session.requireArgs("--download-sections", "*0:42-1:20")
 }
 
 func TestSectionBeyondVideoDurationStopsBeforeDownload(t *testing.T) {
@@ -407,17 +340,15 @@ func TestSectionBeyondVideoDurationStopsBeforeDownload(t *testing.T) {
 	}
 }
 
-func TestUnsupportedURLIsItsOwnCategory(t *testing.T) {
-	session := newSession(t,
-		script(text("not-a-url"), pick("Quit")),
-		func(options *app.Options) {
-			options.Client = ytdlp.Client{
-				Binary: "yt-dlp",
-				Runner: stubRunner{err: errors.New("ERROR: Unsupported URL: not-a-url")},
-			}
-		}).run()
+func TestTextWithoutALinkIsNotLookedUp(t *testing.T) {
+	session := newSession(t, script(text("not a link"), pick("Quit")), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{err: errors.New("a lookup was made")}}
+	})
+	session.prompter.answers = session.prompter.answers[:1]
+	session.run()
 
-	session.requireDrawn("Invalid URL", "including https://")
+	session.requireDrawn("That is not a link caxxxd can open", "starting with https://")
+	session.requireNotDrawn("Asking yt-dlp")
 }
 
 func TestEveryFailureCategoryOffersANextStep(t *testing.T) {
@@ -426,8 +357,8 @@ func TestEveryFailureCategoryOffersANextStep(t *testing.T) {
 		category string
 		nextStep string
 	}{
-		{"ERROR: Unsupported URL: x", "Invalid URL", "including https://"},
-		{"ERROR: Private video", "Media is unavailable", "without an account"},
+		{"ERROR: Unsupported URL: x", "Page not supported", "the link of the media itself"},
+		{"ERROR: Private video", "This item is private", "caxxxd --cookies"},
 		{
 			message:  "ERROR: Unable to download webpage: connection refused",
 			category: "Network or site error",

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/app"
+	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
@@ -26,12 +27,12 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			want:      []string{"-f", "bv*+ba/b[vcodec!~=?'^none']", "--merge-output-format", "mkv"},
 		},
 		{
-			name:      "capped height in MP4",
-			quality:   "Up to 1080p",
+			name:      "a smaller picture in MP4",
+			quality:   "360p",
 			container: "MP4",
 			want: []string{
 				"-f",
-				"bv*[vcodec!~=?'^(none|vp0?8)'][height<=1080]+ba[acodec~='^(aac|mp4a([.]67|[.]40([.](0?[1-5]|29|42))?)?$)']/bv*[vcodec!~=?'^(none|vp0?8)'][height<=1080]+ba/b[vcodec!~=?'^(none|vp0?8)'][height<=1080]",
+				"(bv*[vcodec!~=?'^(none|vp0?8)'][aspect_ratio<1][width<=360]/bv*[vcodec!~=?'^(none|vp0?8)'][height<=?360])+ba",
 				"--merge-output-format", "mp4",
 			},
 		},
@@ -46,14 +47,10 @@ func TestVideoPresetsProduceExpectedRequests(t *testing.T) {
 			},
 		},
 		{
-			name:      "capped height in WebM",
-			quality:   "Up to 720p",
+			name:      "WebM",
+			quality:   "Best available",
 			container: "WebM",
-			want: []string{
-				"-f",
-				"bv*[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=720]+ba[acodec~='^(opus|vorbis)']/b[vcodec~='^(av0?1|vp0?[89])'][acodec~=?'^(none|opus|vorbis)'][height<=720]/b[ext=webm][vcodec!~=?'^none'][height<=720]",
-				"--merge-output-format", "webm",
-			},
+			want:      []string{"-f", "bv*[vcodec~='^(av0?1|vp0?[89])']", "--merge-output-format", "webm"},
 		},
 	}
 
@@ -110,32 +107,88 @@ func TestEachContainerSaysWhatItGives(t *testing.T) {
 	session.requireDrawn("MP4 · may not open in QuickTime", "Streams", "2160p60 · AV1 + AAC · ~655.0 MiB")
 }
 
-func TestMP3InsideAVideoIsNotCalledAAC(t *testing.T) {
-	// Both are spelled "mp4a" in a playlist, and only the rest tells them apart.
+func TestAFileThatIsVideoAlreadyLeavesNothingToChoose(t *testing.T) {
+	// "mp4a" is also how a playlist spells MP3, and only the rest tells it from AAC.
 	payload := []byte(`{
 		"id":"abc123","title":"Example Video","extractor_key":"Generic","duration":125,
 		"formats":[{"format_id":"0","ext":"mp4","height":720,"vcodec":"avc1.64001F","acodec":"mp4a.6B"}]
 	}`)
+	session := newSession(t, script(text(link), pick("Video"), pick("Download"), pick("Quit")), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+	}).run()
+
+	session.requireScripted()
+	session.requireNotAsked("Video quality")
+	session.requireNotAsked("Container")
+	session.requireDrawn("720p · H.264 + MP3")
+	session.requireArgs("--remux-video mp4")
+
+	// What this item left no choice in is not what is wanted from the next.
+	preferences, err := session.store.Load()
+	if err != nil || preferences.VideoContainer != domain.VideoContainerMKV {
+		t.Fatalf("the preferences became %+v (%v)", preferences, err)
+	}
+}
+
+func TestAContainerNothingFitsIsNotAccepted(t *testing.T) {
+	payload := []byte(`{
+		"id":"abc123","title":"Example Video","extractor_key":"Generic","duration":125,
+		"formats":[
+			{"format_id":"1","ext":"mp4","height":720,"vcodec":"avc1.64001F","acodec":"none"},
+			{"format_id":"2","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2"}
+		]
+	}`)
 	session := newSession(t, script(
-		text(link),
-		pick("Video"),
-		pick("Best available"),
-		pick("MP4"),
-		pick("Quit"),
+		text(link), pick("Video"), pick("Best available"), pick("WebM"), pick("MP4 · H.264"), pick("Quit"),
 	), func(options *app.Options) {
 		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
 	}).run()
 
 	session.requireScripted()
-	want := []string{
-		"720p · H.264 + MP3 · recommended",
-		"720p · H.264 + MP3",
-		"not available for this item",
-		"not available for this item",
-		"",
+	session.requireDrawn("WebM is not available for this item", "does not re-encode video")
+	if got := session.prompter.detailsFor("Container")[3]; got != "not available for this item" {
+		t.Fatalf("the WebM row says %q", got)
 	}
-	if got := session.prompter.detailsFor("Container"); !slices.Equal(got, want) {
-		t.Fatalf("the containers say\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+}
+
+func TestTheLastChoicesAreOneAnswerAway(t *testing.T) {
+	replies := append(videoPath(), pick("Download another"), text(link), pick("Same as last time"), pick("Download"), pick("Quit"))
+	session := newSession(t, script(replies...)).run()
+
+	session.requireScripted()
+	if session.downloader.runs != 2 {
+		t.Fatalf("yt-dlp ran %d times, want 2", session.downloader.runs)
+	}
+	menus := session.prompter.menus
+	for _, offered := range menus {
+		if offered.question == "What do you want out of it?" && offered.labels[0] == "Same as last time" {
+			if offered.details[0] != "Video · Best available · MKV" {
+				t.Fatalf("the shortcut says %q", offered.details[0])
+			}
+			return
+		}
+	}
+	t.Fatal("the last choices were not offered again")
+}
+
+func TestAnUprightVideoIsNamedByItsShorterSide(t *testing.T) {
+	payload := []byte(`{
+		"id":"abc123","title":"Example Short","extractor_key":"Youtube","duration":25,
+		"formats":[
+			{"format_id":"2","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2"},
+			{"format_id":"608","ext":"mp4","width":608,"height":1080,"vcodec":"avc1.640028","acodec":"none"},
+			{"format_id":"1080","ext":"mp4","width":1080,"height":1920,"vcodec":"avc1.640028","acodec":"none"}
+		]
+	}`)
+	session := newSession(t, script(text(link), pick("Video"), pick("Quit")), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+	})
+	session.prompter.answers = session.prompter.answers[:2]
+	session.run()
+
+	session.requireDrawn("up to 1080p")
+	if got := session.prompter.menuFor("Video quality"); !slices.Equal(got, []string{"Best available", "608p", "Exact streams", "‹ Back"}) {
+		t.Fatalf("the sizes offered are %q", got)
 	}
 }
 
@@ -147,7 +200,7 @@ func TestAudioPresetsProduceExpectedRequests(t *testing.T) {
 	}{
 		{
 			name:   "untouched source audio",
-			preset: "Best source audio",
+			preset: "Original audio",
 			want:   []string{"-f", "ba/b", "-x", "--audio-format", "best"},
 		},
 		{
@@ -192,10 +245,8 @@ func TestSubtitleTrackCanBeReviewedWithoutChoosingMediaFormats(t *testing.T) {
 	session.requireNotAsked("Audio format")
 	session.requireDrawn(
 		"Ready to download",
-		"Subtitles",
-		"Russian",
-		"Uploaded",
-		"Plain text (UTF-8)",
+		"Subtitles · plain text",
+		"Russian · uploaded · ru",
 	)
 }
 
@@ -214,44 +265,31 @@ func TestAutomaticSubtitleTracksAreClearlyLabelled(t *testing.T) {
 		!strings.Contains(labels, "Russian · automatic") {
 		t.Fatalf("subtitle choices = %q", labels)
 	}
-	session.requireDrawn("Automatic")
+	session.requireDrawn("Russian · automatic")
 }
 
-func TestMissingSubtitlesAreExplainedWithoutStartingADownload(t *testing.T) {
-	session := newSession(t, script(
-		text(link),
-		pick("Subtitles"),
-	), func(options *app.Options) {
-		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: fixture(t, "audio_only.json")}}
-	}).run()
-
-	session.requireScripted()
-	session.requireDrawn("No subtitles available", "no uploaded or automatic subtitle tracks")
-	if session.downloader.runs != 0 {
-		t.Fatalf("downloader ran %d times without a subtitle track", session.downloader.runs)
+func TestWhatAnItemDoesNotHaveIsNotOffered(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload []byte
+		want    []string
+	}{
+		{"a song", fixture(t, "audio_only.json"), []string{"Audio", "Cover", "‹ Back"}},
+		{"a transcript", []byte(`{"id":"text-only","title":"Transcript","duration":10,
+			"subtitles":{"en":[{"ext":"vtt","name":"English"}]},"formats":[]}`), []string{"Subtitles", "‹ Back"}},
+		{"a recording with no codec named", []byte(`{"id":"talk","title":"Talk","duration":10,
+			"thumbnails":[{"width":600,"height":600}],"formats":[{"format_id":"0","ext":"mp3"}]}`), []string{"Audio", "Cover", "‹ Back"}},
 	}
-}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			session := newSession(t, script(text(link)), func(options *app.Options) {
+				options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: test.payload}}
+			}).run()
 
-func TestSubtitleOnlyMetadataRefusesMediaModesBeforeDownload(t *testing.T) {
-	payload := []byte(`{
-		"id":"text-only",
-		"title":"Transcript",
-		"duration":10,
-		"subtitles":{"en":[{"ext":"vtt","name":"English"}]},
-		"formats":[]
-	}`)
-	session := newSession(t, script(
-		text(link),
-		pick("Video"),
-		pick("Audio"),
-	), func(options *app.Options) {
-		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
-	}).run()
-
-	session.requireScripted()
-	session.requireDrawn("No media streams available", "Choose Subtitles instead")
-	if session.downloader.runs != 0 {
-		t.Fatalf("downloader ran %d times without media formats", session.downloader.runs)
+			if got := session.prompter.menuFor("What do you want"); !slices.Equal(got, test.want) {
+				t.Fatalf("offered %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -265,7 +303,7 @@ func TestLosslessFormatsWarnBeforeTheyAreUsed(t *testing.T) {
 		pick("Quit"),
 	)).run()
 
-	session.requireDrawn("Converting to FLAC cannot recover quality", "already lossy")
+	session.requireDrawn("Converting to FLAC cannot recover quality", "lossy already")
 	session.requireArgs("--audio-format", "flac")
 }
 
@@ -275,7 +313,7 @@ func TestTheLosslessWarningCanBeDeclined(t *testing.T) {
 		pick("Audio"),
 		pick("WAV"),
 		pick("No, choose another format"),
-		pick("Best source audio"),
+		pick("Original audio"),
 		pick("Download"),
 		pick("Quit"),
 	)).run()
@@ -290,7 +328,7 @@ func TestManualMuxedSelectionSkipsTheAudioStep(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("18"),
 		pick("Download"),
 		pick("Quit"),
@@ -310,7 +348,7 @@ func TestManualVideoSelectionAsksForAnAudioStream(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("137"),
 		pick("140"),
 		pick("Download"),
@@ -326,7 +364,7 @@ func TestBackFromTheAudioPairingDropsTheHalfMadePair(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("137"),
 		pick("‹ Back"),
 		pick("18"),
@@ -344,7 +382,7 @@ func TestManualAudioSelectionKeepsTheSourceFormat(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Audio"),
-		pick("Manual audio stream selection"),
+		pick("Exact stream"),
 		pick("251"),
 		pick("Download"),
 		pick("Quit"),
@@ -358,7 +396,7 @@ func TestManualVideoTableOffersOnlyStreamsWithPicture(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("18"),
 		pick("Quit"),
 	)).run()
@@ -378,7 +416,7 @@ func TestManualAudioTableOffersOnlyAudioStreams(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Audio"),
-		pick("Manual audio stream selection"),
+		pick("Exact stream"),
 		pick("140"),
 		pick("Quit"),
 	)).run()
@@ -398,7 +436,7 @@ func TestManualTableColumnsStayAligned(t *testing.T) {
 	session := newSession(t, script(
 		text(link),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("18"),
 		pick("Quit"),
 	)).run()
@@ -426,9 +464,8 @@ func TestManualTableColumnsStayAligned(t *testing.T) {
 func TestASongIsNotTakenForAVideo(t *testing.T) {
 	session := newSession(t, script(
 		text("https://example.test/track"),
-		pick("Video"),
 		pick("Audio"),
-		pick("Best source audio"),
+		pick("Original audio"),
 		pick("Download"),
 		pick("Quit"),
 	), func(options *app.Options) {
@@ -439,7 +476,6 @@ func TestASongIsNotTakenForAVideo(t *testing.T) {
 	}).run()
 
 	session.requireScripted()
-	session.requireDrawn("No picture here")
 	session.requireArgs("-f", "ba/b", "-x")
 }
 
@@ -447,7 +483,7 @@ func TestAVideoOnlyStreamIsRefusedWhenThereIsNoSoundToPairIt(t *testing.T) {
 	session := newSession(t, script(
 		text("https://example.test/silent"),
 		pick("Video"),
-		pick("Manual format selection"),
+		pick("Exact streams"),
 		pick("v1"),
 		pick("‹ Back"),
 	), func(options *app.Options) {
@@ -470,16 +506,14 @@ func TestAVideoOnlyStreamIsRefusedWhenThereIsNoSoundToPairIt(t *testing.T) {
 
 func TestBackTransitions(t *testing.T) {
 	tests := []struct {
-		name      string
-		script    []answer
-		want      string
-		skipRange bool
+		name   string
+		script []answer
+		want   string
 	}{
 		{
-			name:      "the media choice returns to the link",
-			script:    []answer{text(link), pick("Whole video"), pick("‹ Back"), pick("‹ Back")},
-			want:      "Paste a media URL",
-			skipRange: true,
+			name:   "the media choice returns to the link",
+			script: []answer{text(link), pick("‹ Back")},
+			want:   "Paste a media URL",
 		},
 		{
 			name:   "video quality returns to the media choice",
@@ -525,7 +559,7 @@ func TestBackTransitions(t *testing.T) {
 		{
 			name: "a manual review returns to the stream table",
 			script: []answer{
-				text(link), pick("Video"), pick("Manual format selection"), pick("18"), pick("‹ Back"),
+				text(link), pick("Video"), pick("Exact streams"), pick("18"), pick("‹ Back"),
 			},
 			want: "Choose a video stream",
 		},
@@ -534,7 +568,6 @@ func TestBackTransitions(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			session := newSession(t, script(test.script...))
-			session.prompter.autoWholeVideo = !test.skipRange
 			session.run()
 			session.requireScripted()
 

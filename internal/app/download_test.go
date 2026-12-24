@@ -157,7 +157,7 @@ func TestCancelledSubtitleDownloadLeavesNoPartialTranscript(t *testing.T) {
 	}).run()
 
 	session.requireScripted()
-	session.requireDrawn("Subtitle download cancelled", "No transcript was written")
+	session.requireDrawn("Download cancelled", "Nothing was saved")
 	session.requireNotDrawn(".part file")
 	files, err := os.ReadDir(session.outputDir)
 	if err != nil {
@@ -292,7 +292,7 @@ func TestPostProcessingIsNamed(t *testing.T) {
 
 	session := downloadSession(t, downloader, pick("Quit")).run()
 
-	session.requireDrawn("Merging streams and writing metadata")
+	session.requireDrawn("Joining picture and sound")
 }
 
 func TestASectionIsNormalizedAfterTheDownloadCompletes(t *testing.T) {
@@ -360,7 +360,7 @@ func TestDownloadFailureIsClassifiedWithDetailsOnDemand(t *testing.T) {
 
 	session.requireScripted()
 	session.requireDrawn(
-		"Network or site error",
+		"The site refused access",
 		"HTTP Error 403: Forbidden",
 	)
 }
@@ -407,7 +407,7 @@ func TestAFailureToStartIsReported(t *testing.T) {
 
 	session := downloadSession(t, downloader, pick("Quit")).run()
 
-	session.requireDrawn("yt-dlp failed")
+	session.requireDrawn("yt-dlp could not start")
 }
 
 func TestARetryRunsTheDownloadAgain(t *testing.T) {
@@ -440,9 +440,9 @@ func TestCancellationIsNotAFailure(t *testing.T) {
 
 	session := downloadSession(t, downloader).run()
 
-	// yt-dlp is not told --no-part, so a cancelled download really does leave
-	// its .part file behind. The message has to match the disk.
-	session.requireDrawn("Download cancelled", ".part file")
+	// yt-dlp is not told --no-part, so a cancelled download really does leave what
+	// it had. The message has to match the disk.
+	session.requireDrawn("Download cancelled", "already downloaded is kept")
 	session.requireNotDrawn("discarded")
 	session.requireNotDrawn("yt-dlp failed")
 	session.requireAsked("Start?")
@@ -495,7 +495,7 @@ func TestDownloadWithoutAReportedPathDoesNotClaimSuccess(t *testing.T) {
 	session := downloadSession(t, newFakeDownloader(doneEvent(nil)), pick("Quit")).run()
 
 	session.requireNotDrawn("Download complete")
-	session.requireDrawn("No completed file was verified")
+	session.requireDrawn("No file was saved")
 }
 
 func TestReportedButMissingFileDoesNotClaimSuccess(t *testing.T) {
@@ -503,7 +503,7 @@ func TestReportedButMissingFileDoesNotClaimSuccess(t *testing.T) {
 	downloader.skipFiles = true
 	session := downloadSession(t, downloader, pick("Quit")).run()
 	session.requireNotDrawn("Download complete")
-	session.requireDrawn("No completed file was verified")
+	session.requireDrawn("No file was saved")
 }
 
 func TestRevealFailureIsNotFatal(t *testing.T) {
@@ -572,4 +572,94 @@ func TestAFailedRunKeepsTheLogsOutOfTheNextOne(t *testing.T) {
 	// run's output must not appear anywhere on screen.
 	session.requireNotDrawn("first attempt exploded")
 	session.requireDrawn("exit status 1")
+}
+
+// withMetadata makes the lookup name the item, so that its files can be told apart.
+func withMetadata(downloader *fakeDownloader) func(*app.Options) {
+	return func(o *app.Options) {
+		o.Client.Runner = stubRunner{payload: []byte(`{"id":"77","title":"Song","extractor_key":"Soundcloud","duration":30,"thumbnail":"x",
+			"formats":[{"format_id":"mp3","ext":"mp3","vcodec":"none","acodec":"mp3"}]}`)}
+		o.Downloader = downloader
+	}
+}
+
+func TestAFileThatIsThereIsReplacedOnlyWhenAsked(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		end  ytdlp.RunEvent
+		want string
+	}{
+		{"by a finished one", doneEvent(nil), "downloaded fixture"},
+		{"not by a failure", doneEvent(errors.New("exit status 1")), "with my own tags"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			downloader := newFakeDownloader()
+			s := newSession(t, script(
+				text(link), pick("Audio"), pick("Original audio"), pick("Download"),
+				pick("Open file"), pick("Download again"), pick("Quit"),
+			), withMetadata(downloader))
+			path := filepath.Join(s.outputDir, "Song, as I call it [77] [audio].mp3")
+			if err := os.MkdirAll(s.outputDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("with my own tags"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if test.end.Err == nil {
+				downloader.setScript(completedEvent(path), test.end)
+			} else {
+				downloader.setScript(test.end)
+			}
+			downloader.onStart = func([]string) {
+				if _, err := os.Lstat(path); err == nil {
+					t.Error("yt-dlp would have taken the old file for the new one")
+				}
+			}
+			s.run()
+
+			s.requireScripted()
+			s.requireDrawn("You already have this file")
+			if downloader.runs != 1 {
+				t.Fatalf("yt-dlp ran %d times, want once and only when asked", downloader.runs)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != test.want {
+				t.Fatalf("the file holds %q (%v), want %q", got, err, test.want)
+			}
+			if left, _ := os.ReadDir(s.outputDir); len(left) != 1 {
+				t.Fatalf("%d files, want the one", len(left))
+			}
+		})
+	}
+}
+
+func stepEvent(stage, step string) ytdlp.RunEvent {
+	return ytdlp.RunEvent{Parsed: ytdlp.Event{Kind: ytdlp.EventPostProcess, Stage: stage, Step: step}}
+}
+
+func TestABrokenCoverDoesNotSpoilTheSound(t *testing.T) {
+	replies := []answer{text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")}
+	run := func(step string) *session {
+		path := filepath.Join(t.TempDir(), "Song [77] [MP3].mp3")
+		return newSession(t, script(replies...), withMetadata(newFakeDownloader(
+			stepEvent("started", "ExtractAudio"), stepEvent("finished", "ExtractAudio"),
+			stepEvent("started", step), completedEvent(path), doneEvent(errors.New("exit status 1")),
+		))).run()
+	}
+
+	cover := run("EmbedThumbnail")
+	cover.requireDrawn("Download complete", "The cover could not be added.")
+
+	// yt-dlp prints a path after a failed conversion too.
+	sound := run("ExtractAudio")
+	sound.requireDrawn("yt-dlp failed")
+	sound.requireNotDrawn("Download complete")
+}
+
+func TestAFailedConversionOnAFullDiskIsNotBlamedOnFfmpeg(t *testing.T) {
+	downloader := newFakeDownloader(logEvent("ERROR: Postprocessing: Conversion failed!"), doneEvent(errors.New("exit status 1")))
+	s := newSession(t, script(videoPath(pick("Quit"))...), func(o *app.Options) {
+		o.Downloader = downloader
+		o.FreeSpace = func(string) (int64, error) { return 1 << 20, nil }
+	}).run()
+	s.requireDrawn("Not enough disk space")
 }

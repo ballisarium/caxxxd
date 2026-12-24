@@ -24,12 +24,12 @@ func (p *pastingPrompter) ChooseOrPaste(question string, choices []app.Choice, i
 }
 
 func TestALinkPastedIntoTheOpeningMenuIsLookedUpAtOnce(t *testing.T) {
-	prompter := &pastingPrompter{scriptPrompter: script(pick("Video")), pastes: []string{"not a link", link + "\n" + link, link + " " + link, link}}
+	prompter := &pastingPrompter{scriptPrompter: script(pick("Video")), pastes: []string{"not a link", "  " + link + "\n"}}
 	session := newSession(t, prompter.scriptPrompter, func(o *app.Options) { o.Prompter = prompter }).run()
 
 	session.requireScripted()
 	if len(prompter.pastes) != 0 {
-		t.Fatalf("a paste that is not one link was accepted, leaving %q", prompter.pastes)
+		t.Fatalf("text without a link was accepted, leaving %q", prompter.pastes)
 	}
 	session.requireDrawn("That is not a link caxxxd can open", "Example Video")
 	session.requireNotAsked("Paste a media URL")

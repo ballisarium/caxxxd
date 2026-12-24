@@ -42,7 +42,7 @@ func (a *App) recordHistory() {
 	if a.completedPath != "" {
 		err = a.historyStore().Add(entry)
 	}
-	folders, files := a.playlist.folders()
+	folders, files := folders(a.playlist.files)
 	for _, folder := range folders {
 		entry.Path, entry.Items, entry.Size = folder, len(files[folder]), sizeOf(files[folder])
 		err = errors.Join(err, a.historyStore().Add(entry))
@@ -68,14 +68,14 @@ func (a *App) askHistory() (stage, error) {
 	available := make([]bool, len(entries))
 	choices := make([]Choice, 0, len(entries)+1)
 	for index, entry := range entries {
-		name := filepath.Base(entry.Path)
+		name := shown(filepath.Base(entry.Path))
 		if entry.Path == "" {
 			name = "Unknown file"
 		}
 		available[index] = historyAvailable(entry)
 		choices = append(choices, Choice{
 			Label:  name,
-			Detail: historyEntryDetail(entry, available[index]) + " · " + collapseHome(filepath.Dir(entry.Path), a.options.Home),
+			Detail: historyEntryDetail(entry, available[index]) + " · " + shown(collapseHome(filepath.Dir(entry.Path), a.options.Home)),
 		})
 	}
 	choices = append(choices, backChoice)

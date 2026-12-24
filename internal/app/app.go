@@ -70,6 +70,7 @@ type Options struct {
 	ConfigStore         config.Store
 	RevealFile          func(string) error
 	OpenFile            func(string) error
+	FreeSpace           func(folder string) (int64, error)
 	Home                string
 	Console             *ui.Console
 	Prompter            Prompter
@@ -85,6 +86,13 @@ type manualSelection struct {
 
 func (m manualSelection) chosen() bool {
 	return m.videoID != "" || m.muxedID != "" || m.audioID != ""
+}
+
+func (m manualSelection) label() string {
+	if m.videoID != "" {
+		return m.videoID + " + " + m.audioID
+	}
+	return m.muxedID + m.audioID
 }
 
 // App is one caxxxd session: the current selection and the services it needs.
@@ -104,7 +112,6 @@ type App struct {
 	info ytdlp.MediaInfo
 
 	sectionFixed bool
-	rangeReturn  stage
 	rangeDraft   domain.TimeRange
 
 	mode        domain.MediaMode
@@ -113,10 +120,19 @@ type App struct {
 	audioFormat domain.AudioFormat
 	manual      manualSelection
 	subtitle    ytdlp.SubtitleTrack
+	cover       domain.CoverUse
+	// repeated means the choices came from the last download as a whole.
+	repeated bool
 
 	logs          []string
 	failure       Failure
 	completedPath string
+	// covers are the pictures the last run saved as files.
+	covers []string
+	// notes are what went wrong without spoiling the result, and replace says that
+	// a file that is there already may go.
+	notes         []string
+	replace       bool
 	playlist      playlistRun
 	initialURL    string
 	capture       browser.Capture
@@ -125,6 +141,7 @@ type App struct {
 	captureCursor string
 	queue         []queuedDownload
 	queueRunning  bool
+	results       []queueResult
 
 	current stage
 	pending []message
@@ -177,7 +194,6 @@ func New(options Options) *App {
 		audioFormat:  preferences.AudioFormat,
 		initialURL:   strings.TrimSpace(options.InitialURL),
 		sectionFixed: options.Section != nil,
-		rangeReturn:  stageMode,
 	}
 }
 
@@ -217,6 +233,9 @@ func withDefaults(options Options) Options {
 			defer cancel()
 			return exec.CommandContext(ctx, "open", path).Run()
 		}
+	}
+	if options.FreeSpace == nil {
+		options.FreeSpace = freeSpace
 	}
 	if options.Home == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -291,12 +310,30 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 		next, err := a.step(ctx, stage)
 		switch {
 		case errors.Is(err, errQuit), errors.Is(err, ErrInterrupted):
+			if a.keepsQueue() {
+				next = stageQueue
+				break
+			}
 			return a.leave()
 		case err != nil:
 			return err
 		}
 		stage = next
 	}
+}
+
+// keepsQueue asks before a queue that has not been downloaded is thrown away.
+func (a *App) keepsQueue() bool {
+	if len(a.queue) == 0 {
+		return false
+	}
+	a.queueRunning = false
+	a.screen(stageQueue)
+	picked, err := a.prompt.Choose(counted(len(a.queue), "download")+" still in the queue", []Choice{
+		{Label: "Back to the queue", Detail: "download them or take them out"},
+		{Label: "Quit and lose them", Detail: "the queue is not saved"},
+	}, 0)
+	return err == nil && picked == 0 || errors.Is(err, ErrBack)
 }
 
 // leave ends the session the same way however it was asked for.
@@ -337,8 +374,16 @@ func (a *App) loadPreferences() {
 	}
 	a.options.Client.CookieBrowser = a.preferences.CookieBrowser
 	a.outputDir = loaded.OutputDir
-	a.container = loaded.VideoContainer
-	a.audioFormat = loaded.AudioFormat
+	a.restoreChoices()
+}
+
+// restoreChoices goes back to what was chosen last, from whatever this item or
+// a queued one needed.
+func (a *App) restoreChoices() {
+	a.container = a.preferences.VideoContainer
+	a.audioFormat = a.preferences.AudioFormat
+	a.maxHeight = a.preferences.MaxHeight
+	a.cover = a.preferences.Cover
 }
 
 // findTools looks for yt-dlp and ffmpeg and refuses to go on without them.
@@ -451,6 +496,8 @@ func (a *App) request() ytdlp.DownloadRequest {
 		ConfigFile:    a.captureConfig,
 		CookieBrowser: a.preferences.CookieBrowser,
 		URL:           a.url,
+		ID:            a.info.ID,
+		Site:          a.info.Platform,
 		Mode:          a.mode,
 		OutputDir:     a.outputDir,
 		Section:       a.options.Section,
@@ -467,13 +514,21 @@ func (a *App) request() ytdlp.DownloadRequest {
 			request.VideoFormatID = a.manual.videoID
 			request.AudioFormatID = a.manual.audioID
 			request.MuxedFormatID = a.manual.muxedID
+			request.Streams = a.manualStreams()
 			return request
 		}
 		request.MaxHeight = a.maxHeight
 		request.Container = a.container
+		request.Streams = ytdlp.PresetStreams(a.info.Formats, a.container, a.maxHeight)
 	case domain.MediaModeAudio:
 		request.AudioFormat = a.audioFormat
 		request.AudioFormatID = a.manual.audioID
+		request.Cover = a.cover
+		if stream, ok := ytdlp.PresetSound(a.info.Formats, a.audioFormat); ok && a.manual.audioID == "" {
+			request.Streams = []ytdlp.Format{stream}
+		} else {
+			request.Streams = a.manualStreams()
+		}
 	case domain.MediaModeSubtitles:
 		request.SubtitleLanguage = a.subtitle.Language
 		request.SubtitleAutomatic = a.subtitle.Automatic
@@ -486,11 +541,19 @@ func (a *App) request() ytdlp.DownloadRequest {
 func (a *App) currentPreferences() config.Config {
 	preferences := a.preferences
 	preferences.OutputDir = a.outputDir
-	if a.mode == domain.MediaModeVideo {
-		preferences.VideoContainer = a.container
-	}
-	if a.mode == domain.MediaModeAudio && a.audioFormat != "" {
-		preferences.AudioFormat = a.audioFormat
+	switch a.mode {
+	case domain.MediaModeVideo:
+		preferences.LastMode = a.mode
+		// What the item left no choice in says nothing about what is liked.
+		if !a.manual.chosen() && !a.combinedOnly() {
+			preferences.VideoContainer, preferences.MaxHeight = a.container, a.maxHeight
+		}
+	case domain.MediaModeAudio:
+		preferences.LastMode = a.mode
+		if a.audioFormat != "" && a.manual.audioID == "" {
+			preferences.AudioFormat = a.audioFormat
+		}
+		preferences.Cover = a.cover
 	}
 	return preferences
 }
@@ -514,13 +577,17 @@ func (a *App) resetForNextDownload() {
 		a.options.Section = nil
 	}
 	a.mode = ""
-	a.maxHeight = 0
+	a.repeated = false
+	a.restoreChoices()
 	a.subtitle = ytdlp.SubtitleTrack{}
 	a.logs = nil
 	a.failure = Failure{}
 	a.completedPath = ""
+	a.covers, a.notes = nil, nil
+	a.replace = false
 	a.playlist = playlistRun{}
 	a.queueRunning = false
+	a.clearResults()
 	a.clearManualSelection()
 }
 

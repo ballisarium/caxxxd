@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,212 +25,206 @@ const (
 	outcomeFailed
 )
 
+// errNotDelivered means every step reported success and there is no file.
+var errNotDelivered = errors.New("no completed file was found")
+
 // runDownload turns the selection into a real file, or into an explanation.
 func (a *App) runDownload(ctx context.Context) (stage, error) {
-	if a.capture != nil {
-		var prepareErr error
-		if interrupted(ctx, func(runCtx context.Context) {
-			selected, err := a.capture.Prepare(runCtx, a.captureID)
-			prepareErr = err
-			if err == nil {
-				a.url, a.captureConfig = selected.URL, selected.ConfigFile
-			}
-		}) {
-			a.queueRunning = false
-			return stageReview, nil
-		}
-		if prepareErr != nil {
-			a.queueRunning = false
-			return a.reportFailure(Failure{Category: FailureTool, NextStep: "Could not prepare this browser stream. Keep the browser open and select a fresh resource."},
-				recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture},
-				recovery{"Change something", "go back to the review", stageReview})
-		}
-	}
-	request := a.request()
-	var subtitleDirectory string
-	cleanupSubtitles := func() error {
-		if subtitleDirectory == "" {
-			return nil
-		}
-		if err := os.RemoveAll(subtitleDirectory); err != nil {
-			return fmt.Errorf("remove temporary subtitles: %w", err)
-		}
-		subtitleDirectory = ""
-		return nil
-	}
-	if a.mode == domain.MediaModeSubtitles {
-		if err := os.MkdirAll(a.outputDir, 0o755); err != nil {
-			return a.reportFailure(
-				classifyDownloadError(&outputDirError{err: err}, nil),
-				recovery{"Back to the review", "choose another folder", stageReview},
-			)
-		}
-		var err error
-		subtitleDirectory, err = os.MkdirTemp(a.outputDir, ".caxxxd-subtitles-*")
-		if err != nil {
-			return a.reportFailure(
-				classifyDownloadError(&outputDirError{err: err}, nil),
-				recovery{"Back to the review", "choose another folder", stageReview},
-			)
-		}
-		request.OutputDir = subtitleDirectory
+	a.logs = nil
+	a.failure = Failure{}
+	if stopped, err := a.prepareCapture(ctx); stopped {
+		a.queueRunning = false
+		return stageReview, ctx.Err()
+	} else if err != nil {
+		return a.endFailed(ctx, err)
 	}
 
+	request := a.request()
+	replace := a.replace
+	a.replace = false
+	if path, ok := ytdlp.FinishedFile(request); ok && !replace {
+		return a.endThere(ctx, path)
+	}
+
+	a.completedPath, a.covers, a.notes = "", nil, nil
+	if !request.Playlist {
+		a.playlist = playlistRun{}
+	}
+	space, err := a.openWorkspace(&request, replace)
+	if err != nil {
+		return a.endFailed(ctx, errors.Join(&outputDirError{err: err}, space.close(false)))
+	}
 	args, err := ytdlp.BuildCommand(request)
 	if err != nil {
-		if cleanupErr := cleanupSubtitles(); cleanupErr != nil {
-			return a.reportFailure(
-				classifyTranscriptError(cleanupErr),
-				recovery{"Back to the review", "pick something else", stageReview},
-			)
-		}
-		return a.reportFailure(Failure{
-			Category: FailureTool,
-			NextStep: "That selection cannot be turned into a download: " + err.Error(),
-		}, recovery{"Back to the review", "pick something else", stageReview})
+		return a.endFailed(ctx, errors.Join(explain(Failure{
+			Category: FailureChoice,
+			NextStep: "Go back and choose something else.",
+			Detail:   err.Error(),
+		}), space.close(false)))
 	}
-
-	a.logs = nil
-	a.completedPath = ""
-	a.playlist = playlistRun{}
-	a.failure = Failure{}
-
-	// The destination is created here rather than when it was typed: a folder
-	// is only worth making once something is actually going into it.
-	if err := os.MkdirAll(a.outputDir, 0o755); err != nil {
-		cleanupErr := cleanupSubtitles()
-		if cleanupErr != nil {
-			err = errors.Join(err, cleanupErr)
-		}
-		return a.reportFailure(
-			classifyDownloadError(&outputDirError{err: err}, nil),
-			recovery{"Back to the review", "choose another folder", stageReview},
-		)
-	}
-
 	a.savePreferences()
 
-	a.console.Heading(a.info.Title, "Ctrl+C stops the download · Saving to "+collapseHome(a.outputDir, a.options.Home))
-	result, runErr := a.stream(ctx, args)
-	a.playlist.verify()
+	note := "Ctrl+C stops the download · Saving to " + shown(collapseHome(a.outputDir, a.options.Home))
+	if a.inBatch() {
+		note = fmt.Sprintf("%d of %d in the queue · %s", len(a.results)+1, len(a.results)+1+len(a.queue), note)
+	}
+	a.console.Heading(a.info.Title, note)
+	result, err := a.stream(ctx, args)
+	if result == outcomeDone {
+		result, err = a.finish(ctx, space)
+	}
+	if closeErr := space.close(result == outcomeDone); closeErr != nil {
+		a.carry("A temporary file was left behind", closeErr.Error())
+	}
+	if ctx.Err() != nil {
+		// The whole program is going down, not just this download.
+		return stageReview, ctx.Err()
+	}
 
 	switch result {
 	case outcomeCancelled:
-		a.queueRunning = false
-		if a.mode == domain.MediaModeSubtitles {
-			body := []string{"No transcript was written."}
-			if cleanupErr := cleanupSubtitles(); cleanupErr != nil {
-				body = append(body, cleanupErr.Error())
-			}
-			a.carry("Subtitle download cancelled", body...)
-			return stageReview, nil
-		}
-		// yt-dlp writes to a .part file and is not told otherwise, so what it
-		// had downloaded is still on disk. Saying it was discarded would be a
-		// tidier sentence and a false one.
-		body := []string{
-			"What had already downloaded is left in the destination as a .part file.",
-			"Starting the same download again picks up from there.",
-		}
-		if a.info.Playlist {
-			body[0] = "Finished: " + a.savedLabel() + ". The one it stopped at may be left as a .part file."
-		}
-		a.carry("Download cancelled", body...)
-		return stageReview, nil
-
+		return a.endStopped(ctx)
 	case outcomeFailed:
-		if cleanupErr := cleanupSubtitles(); cleanupErr != nil {
-			a.appendLog(cleanupErr.Error())
-		}
-		if ctx.Err() != nil {
-			// The whole program is going down, not just this download.
-			return stageReview, ctx.Err()
-		}
-		if len(a.playlist.files) > 0 {
-			a.recordHistory()
-			return a.reportPartial()
-		}
-		a.failure = classifyDownloadError(runErr, a.logs)
-		ways := []recovery{
-			recovery{"Try again", "resume the same download where supported", stageDownload},
-			recovery{"Change something", "go back to the review", stageReview},
-		}
-		if a.capture != nil {
-			ways = append(ways, recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture})
-		}
-		return a.reportFailure(a.failure, ways...)
-
+		return a.endFailed(ctx, err)
 	default:
-		if a.mode == domain.MediaModeSubtitles {
-			runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
-			err := a.finishTranscript(runCtx, subtitleDirectory)
-			conversionCancelled := runCtx.Err() != nil && ctx.Err() == nil
-			stop()
-			cleanupErr := cleanupSubtitles()
-			if ctx.Err() != nil {
-				return stageReview, ctx.Err()
-			}
-			if conversionCancelled {
-				a.queueRunning = false
-				body := []string{"No transcript was written."}
-				if cleanupErr != nil {
-					body = append(body, cleanupErr.Error())
-				}
-				a.carry("Subtitle conversion cancelled", body...)
-				return stageReview, nil
-			}
-			if err != nil {
-				a.failure = classifyTranscriptError(err)
-				return a.reportFailure(a.failure,
-					recovery{"Try again", "download the same subtitle track again", stageDownload},
-					recovery{"Change something", "go back to the review", stageReview},
-				)
-			}
-			if cleanupErr != nil {
-				a.failure = classifyTranscriptError(cleanupErr)
-				return a.reportFailure(a.failure,
-					recovery{"Try cleanup again", "download and replace the same transcript", stageDownload},
-					recovery{"Change something", "go back to the review", stageReview},
-				)
-			}
-		} else if a.options.Section != nil {
-			sectionOutcome, sectionErr := a.trimSection(ctx)
-			switch sectionOutcome {
-			case outcomeCancelled:
-				a.queueRunning = false
-				a.carry("Clipping cancelled",
-					"The downloaded file was left in place and was not replaced.",
-					"Finish the clip from the download step when you are ready.")
-				return stageReview, nil
-			case outcomeFailed:
-				if ctx.Err() != nil {
-					return stageReview, ctx.Err()
-				}
-				a.failure = classifyProcessingError(sectionErr)
-				return a.reportFailure(a.failure,
-					recovery{"Try again", "download and finalize the same section again", stageDownload},
-					recovery{"Change something", "go back to the review", stageReview},
-				)
-			}
-		}
-		if !fileDelivered(a.completedPath) && len(a.playlist.files) == 0 {
-			return a.reportFailure(Failure{
-				Category: FailureTool,
-				NextStep: "No completed file was verified. Check the destination and retry the download.",
-			}, recovery{"Try again", "run the same download once more", stageDownload},
-				recovery{"Change something", "go back to the review", stageReview})
-		}
-		a.recordHistory()
-		if a.info.Playlist && a.playlistShort() {
-			return a.reportPartial()
-		}
-		if a.queueRunning && len(a.queue) > 0 {
-			a.carryHint("Completed: " + a.completedLabel())
-			return a.startNextQueued()
-		}
-		a.queueRunning = false
-		return a.reportSuccess("Download complete")
+		return a.endDone(ctx)
 	}
+}
+
+// prepareCapture gets a fresh address for a stream found in the browser.
+func (a *App) prepareCapture(ctx context.Context) (stopped bool, err error) {
+	if a.capture == nil {
+		return false, nil
+	}
+	stopped = interrupted(ctx, func(runCtx context.Context) {
+		selected, prepareErr := a.capture.Prepare(runCtx, a.captureID)
+		if prepareErr != nil {
+			err = explain(Failure{
+				Category: FailureStream,
+				NextStep: "Keep the capture browser open, play the page again, and choose a fresh stream.",
+				Detail:   prepareErr.Error(),
+			})
+			return
+		}
+		a.url, a.captureConfig = selected.URL, selected.ConfigFile
+	})
+	return stopped, err
+}
+
+// workspace is what a run leaves on disk besides its result.
+type workspace struct {
+	// private is where subtitles and pictures arrive. What is made of them must
+	// not replace anything, nor stay behind.
+	private string
+	// archive lists the items yt-dlp must not load again.
+	archive string
+	// aside is where the file that is being replaced waits, and original its name.
+	aside, original string
+}
+
+// openWorkspace creates the destination and what the run needs in it. The folder
+// is made here rather than when it was typed: it is only worth making once
+// something is going into it.
+func (a *App) openWorkspace(request *ytdlp.DownloadRequest, replace bool) (*workspace, error) {
+	space := &workspace{}
+	if err := os.MkdirAll(a.outputDir, 0o755); err != nil {
+		return space, err
+	}
+	sweep(a.outputDir)
+	switch {
+	case a.mode == domain.MediaModeSubtitles || a.mode == domain.MediaModeCover:
+		a.playlist = playlistRun{}
+		a.playlist.begin(nil, a.info.Nested, a.choiceKey(), nil)
+		folder, err := os.MkdirTemp(a.outputDir, ".caxxxd-"+string(a.mode)+"-*")
+		if err != nil {
+			return space, err
+		}
+		space.private, request.OutputDir = folder, folder
+	case request.Playlist:
+		lines := a.playlist.begin(a.entries(), a.info.Nested, a.choiceKey(), ytdlp.FinishedItems(*request, a.entries()))
+		if len(lines) == 0 {
+			return space, nil
+		}
+		file, err := os.CreateTemp("", "caxxxd-items-*")
+		if err != nil {
+			return space, err
+		}
+		space.archive, request.Archive = file.Name(), file.Name()
+		_, err = file.WriteString(strings.Join(lines, "\n") + "\n")
+		return space, errors.Join(err, file.Close())
+	case replace:
+		path, ok := ytdlp.FinishedFile(*request)
+		if !ok {
+			return space, nil
+		}
+		// yt-dlp would take it for the result. It comes back when nothing replaces it,
+		// and keeps a name its owner can find if caxxxd does not live to do that.
+		aside, err := moveWithoutReplacing(path, withNote(path, "old"))
+		if err != nil {
+			return space, err
+		}
+		space.aside, space.original = aside, path
+	}
+	return space, nil
+}
+
+// withNote adds a word to the end of a file name, which also makes it a name that no
+// download has.
+func withNote(path, note string) string {
+	extension := filepath.Ext(path)
+	return strings.TrimSuffix(path, extension) + " (" + note + ")" + extension
+}
+
+func (w *workspace) close(delivered bool) error {
+	var errs []error
+	if w.private != "" {
+		errs = append(errs, os.RemoveAll(w.private))
+	}
+	if w.archive != "" {
+		errs = append(errs, os.Remove(w.archive))
+	}
+	if w.aside != "" {
+		if delivered {
+			errs = append(errs, os.Remove(w.aside))
+		} else {
+			_, err := moveWithoutReplacing(w.aside, w.original)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// finish makes the result out of what yt-dlp has saved.
+func (a *App) finish(ctx context.Context, space *workspace) (outcome, error) {
+	var err error
+	switch {
+	case a.mode == domain.MediaModeSubtitles:
+		runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		if err = a.finishTranscript(runCtx, space.private); err != nil {
+			if runCtx.Err() != nil {
+				return outcomeCancelled, runCtx.Err()
+			}
+			return outcomeFailed, explain(classifyTranscriptError(err))
+		}
+	case a.mode == domain.MediaModeCover:
+		if err = a.finishCovers(space.private); err != nil {
+			return outcomeFailed, err
+		}
+	default:
+		if a.options.Section != nil {
+			if result, err := a.trimSection(ctx); result != outcomeDone {
+				return result, err
+			}
+		}
+		if err = a.settleCovers(); err != nil {
+			a.notes = append(a.notes, "The covers could not be put in order: "+err.Error())
+		}
+	}
+	if a.info.Playlist && !a.playlist.empty() || fileDelivered(a.completedPath) {
+		return outcomeDone, nil
+	}
+	return outcomeFailed, errNotDelivered
 }
 
 func (a *App) finishTranscript(ctx context.Context, directory string) error {
@@ -272,43 +267,78 @@ func (a *App) finishTranscript(ctx context.Context, directory string) error {
 // reads the short merged result and copies it into place atomically.
 func (a *App) trimSection(ctx context.Context) (outcome, error) {
 	if a.completedPath == "" {
-		return outcomeFailed, errors.New("ffmpeg could not finalize clipped file: yt-dlp did not report an output path")
+		return outcomeFailed, errNotDelivered
 	}
 
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	go func() {
-		<-runCtx.Done()
-		stop()
-	}()
 
-	spinner := a.console.Spinner("Normalizing the clipped file")
+	spinner := a.console.Spinner("Cutting the clip")
 	err := a.options.Trimmer.Trim(runCtx, a.completedPath, *a.options.Section)
-	if runCtx.Err() != nil && ctx.Err() == nil {
+	if err != nil {
+		// It has the name of a finished clip, and must not be taken for one later.
+		if kept, moveErr := moveWithoutReplacing(a.completedPath, withNote(a.completedPath, "not cut")); moveErr == nil {
+			a.completedPath = kept
+		}
+	}
+	if runCtx.Err() != nil {
 		spinner.Stop()
 		return outcomeCancelled, runCtx.Err()
 	}
 	if err != nil {
-		spinner.Fail("Could not finalize the clipped file")
-		return outcomeFailed, err
+		spinner.Fail("The clip could not be cut")
+		return outcomeFailed, explain(classifyClipError(err, shown(filepath.Base(a.completedPath))))
 	}
 	spinner.Done("Clipped file is ready")
 	return outcomeDone, nil
 }
 
+// extras are the steps of yt-dlp that a file can do without. When one of them
+// fails, the sound and the picture are already complete.
+var extras = map[string]string{
+	"EmbedThumbnail":      "The cover could not be added.",
+	"ThumbnailsConvertor": "The cover could not be added.",
+	"Metadata":            "The tags could not be written.",
+}
+
+// steps counts what yt-dlp has begun and not finished.
+type steps map[string]int
+
+func (s steps) note(event ytdlp.Event) {
+	switch event.Stage {
+	case "started":
+		s[event.Step]++
+	case "finished":
+		s[event.Step]--
+	}
+}
+
+// broken lists the steps that failed. harmless means that all of them are extras.
+func (s steps) broken() (notes []string, harmless bool) {
+	harmless = true
+	for step, open := range s {
+		if open <= 0 {
+			continue
+		}
+		note, extra := extras[step]
+		harmless = harmless && extra
+		if extra && !slices.Contains(notes, note) {
+			notes = append(notes, note)
+		}
+	}
+	slices.Sort(notes)
+	return notes, harmless
+}
+
 // stream runs yt-dlp and draws its progress until it stops.
 //
 // The run gets its own context so Ctrl+C reaches the process group — yt-dlp
-// and the ffmpeg it spawned — instead of only this program. Once the first
-// interrupt has been handled the signal goes back to the operating system, so
-// a second Ctrl+C always gets someone out.
+// and the ffmpeg it spawned — instead of only this program. The signal stays
+// caught until the group is gone, which takes a few seconds at most: a second
+// Ctrl+C in between would leave it running on its own.
 func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	go func() {
-		<-runCtx.Done()
-		stop()
-	}()
 
 	events, err := a.options.Downloader.Start(runCtx, args)
 	if err != nil {
@@ -322,23 +352,27 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	show := progress.Show
 	if a.info.Playlist {
 		show = func(sample ui.Sample) { progress.Show(a.playlist.sample(sample)) }
-		show(ui.Sample{})
 	}
+	show(ui.Sample{Detail: "Contacting the site"})
 
 	var (
 		sample    ytdlp.Progress
 		phase     string
 		partsDone int
+		work      = steps{}
 	)
 
 	for event := range events {
 		switch {
 		case event.Done:
 			progress.Stop()
-			return a.classifyOutcome(ctx, runCtx, event.Err), event.Err
+			return a.judge(ctx, runCtx, event.Err, work)
 
 		case event.Log != "":
 			a.appendLog(event.Log)
+			if a.info.Playlist {
+				a.playlist.hear(event.Log)
+			}
 
 		default:
 			switch event.Parsed.Kind {
@@ -357,21 +391,26 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 				// ffmpeg reports nothing while it works, so this stays on
 				// screen for as long as the merge takes. The view animates and
 				// counts the wait rather than freezing on its last frame.
+				work.note(event.Parsed)
 				phase = "postprocess"
-				detail := "Merging streams and writing metadata"
-				if a.mode == domain.MediaModeSubtitles {
-					detail = "Preparing subtitles"
-				}
-				show(ui.Sample{Detail: detail})
+				show(ui.Sample{Detail: a.finishingLabel()})
 
 			case ytdlp.EventItem:
 				partsDone = 0
+				clear(work)
 				a.playlist.next(event.Parsed.Item)
 				show(ui.Sample{Detail: "starting"})
 
+			case ytdlp.EventCover:
+				a.coverArrived(event.Parsed.FilePath)
+
 			case ytdlp.EventCompletedFile:
 				if a.info.Playlist {
-					a.playlist.saved(event.Parsed.FilePath)
+					notes, harmless := work.broken()
+					if harmless {
+						a.playlist.saved(event.Parsed.FilePath)
+						a.noteOnce(notes...)
+					}
 					show(ui.Sample{Known: true, Fraction: 1, Detail: "saved"})
 					continue
 				}
@@ -383,21 +422,69 @@ func (a *App) stream(ctx context.Context, args []string) (outcome, error) {
 	// A closed stream without a terminal result cannot prove success.
 	progress.Stop()
 	err = errors.New("yt-dlp stopped without reporting its exit status")
-	return a.classifyOutcome(ctx, runCtx, err), err
+	return outcomeFailed, err
 }
 
-// classifyOutcome separates a failure from a download the user stopped.
-func (a *App) classifyOutcome(ctx, runCtx context.Context, err error) outcome {
+func (a *App) finishingLabel() string {
+	switch a.mode {
+	case domain.MediaModeVideo:
+		return "Joining picture and sound"
+	case domain.MediaModeAudio:
+		return "Writing sound, tags and cover"
+	case domain.MediaModeSubtitles:
+		return "Preparing subtitles"
+	default:
+		return "Finishing the file"
+	}
+}
+
+// coverArrived notes what became of the picture of an item.
+func (a *App) coverArrived(path string) {
+	switch {
+	case path == "" || !isPicture(path) && fileDelivered(path):
+		if a.info.Cover.Found && a.mode == domain.MediaModeAudio {
+			a.noteOnce("The cover did not load, so the file has none.")
+		}
+	case a.mode == domain.MediaModeCover:
+		a.covers = append(a.covers, path)
+		a.playlist.got()
+	case a.cover == domain.CoverBoth:
+		a.covers = append(a.covers, path)
+	}
+}
+
+func (a *App) noteOnce(notes ...string) {
+	for _, note := range notes {
+		if !slices.Contains(a.notes, note) {
+			a.notes = append(a.notes, note)
+		}
+	}
+}
+
+// judge tells a failure from a download the user stopped, and from one that has
+// its file and failed at something the file can do without.
+func (a *App) judge(ctx, runCtx context.Context, err error, work steps) (outcome, error) {
 	switch {
 	case ctx.Err() != nil:
-		return outcomeFailed
+		return outcomeFailed, ctx.Err()
 	case runCtx.Err() != nil, errors.Is(err, context.Canceled):
-		return outcomeCancelled
-	case err != nil:
-		return outcomeFailed
-	default:
-		return outcomeDone
+		return outcomeCancelled, err
+	case err == nil:
+		return outcomeDone, nil
+	case a.info.Playlist:
+		// Every item is judged by its own file. The run as a whole counts as failed
+		// as soon as one of them did.
+		if !a.playlist.empty() {
+			return outcomeDone, nil
+		}
+		return outcomeFailed, err
 	}
+	if notes, harmless := work.broken(); harmless && len(notes) > 0 && a.completedPath != "" {
+		a.noteOnce(notes...)
+		return outcomeDone, nil
+	}
+	a.completedPath = ""
+	return outcomeFailed, err
 }
 
 // progressSample turns one yt-dlp sample into the line of numbers. The parts
@@ -478,194 +565,4 @@ func (a *App) savePreferences() {
 		return
 	}
 	a.preferences = preferences
-}
-
-// reportSuccess shows where the file landed and what can be done next.
-func (a *App) reportSuccess(title string) (stage, error) {
-	fields := []ui.Field{}
-	if a.info.Playlist {
-		fields = a.playlistFields()
-	} else if a.completedPath != "" {
-		// The card shortens a folder from its front. A name is shown in full,
-		// because it ends in what was chosen.
-		fields = append(fields,
-			ui.Field{Label: "File", Value: filepath.Base(a.completedPath), Whole: true},
-			ui.Field{Label: "Folder", Value: collapseHome(filepath.Dir(a.completedPath), a.options.Home)},
-		)
-	} else {
-		// yt-dlp reported no final path, which happens when the file was
-		// already on disk. Point at the folder rather than invent a name.
-		fields = append(fields, ui.Field{Label: "Folder", Value: collapseHome(a.outputDir, a.options.Home)})
-	}
-
-	for {
-		// Redrawn on every pass so that revealing the file, which has something
-		// of its own to say, does not stack up under the menu.
-		a.screen(stageDownload)
-		a.console.SuccessFields(title, fields)
-
-		choices := []Choice{}
-		folderIndex, openIndex, revealIndex := -1, -1, -1
-		if a.info.Playlist {
-			folderIndex = len(choices)
-			choices = append(choices, Choice{Label: "Open folder", Detail: "show the files in Finder"})
-		} else {
-			if a.completedPath != "" {
-				openIndex = len(choices)
-				choices = append(choices, Choice{Label: "Open file", Detail: "open with your default app"})
-			}
-			revealIndex = len(choices)
-			choices = append(choices, Choice{Label: "Reveal in Finder", Detail: revealDetail(a.completedPath)})
-		}
-		anotherIndex := len(choices)
-		choices = append(choices, Choice{Label: "Download another", Detail: "choose a new link or web page"})
-		continueIndex := -1
-		if len(a.queue) > 0 {
-			continueIndex = len(choices)
-			choices = append(choices, Choice{Label: "Continue queue", Detail: fmt.Sprintf("%d waiting", len(a.queue))})
-		}
-		choices = append(choices, quitChoice)
-		picked, err := a.prompt.Choose("What now?", choices, 0)
-		if errors.Is(err, ErrBack) {
-			a.resetForNextDownload()
-			return stageSource, nil
-		}
-		if err != nil {
-			return stageLink, err
-		}
-
-		switch picked {
-		case folderIndex:
-			if err := a.options.OpenFile(a.playlistFolder()); err != nil {
-				a.carryHint("Could not open Finder. The files are still where it says above.")
-			}
-		case openIndex:
-			if err := a.options.OpenFile(a.completedPath); err != nil {
-				a.carryHint("Could not open the file. Use Reveal in Finder to choose an app.")
-			}
-		case anotherIndex:
-			a.resetForNextDownload()
-			return stageSource, nil
-		case revealIndex:
-			a.reveal()
-		case continueIndex:
-			return a.startNextQueued()
-		default:
-			return stageLink, errQuit
-		}
-	}
-}
-
-// revealDetail says what Finder will actually be pointed at.
-func revealDetail(path string) string {
-	if path == "" {
-		return "open the folder it landed in"
-	}
-	return "show the file in Finder"
-}
-
-// reveal shows the finished file, or the folder when there is no file to name.
-func (a *App) reveal() {
-	target := a.completedPath
-	if target == "" {
-		target = a.outputDir
-	}
-	if target == "" {
-		return
-	}
-	if err := a.options.RevealFile(target); err != nil {
-		a.carryHint("Could not open Finder. The file is still where it says above.")
-	}
-}
-
-// recovery is one way out of a failure, offered as a menu row.
-type recovery struct {
-	label  string
-	detail string
-	next   stage
-}
-
-// reportFailure explains what went wrong and offers the ways forward. The raw
-// output is kept behind a choice: it is the second question someone asks, not
-// the first.
-func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
-	if a.current == stageDownload && len(a.queue) > 0 {
-		ways = append(ways, recovery{"Skip item and view queue", "keep the remaining selections", stageQueue})
-	}
-	failure.Detail = ytdlp.SafeDiagnostic(failure.Detail)
-	category := failure.Category
-	if category == FailureNone {
-		category = FailureTool
-	}
-	a.failure = failure
-
-	fallback := stageLink
-	if len(ways) > 0 {
-		fallback = ways[0].next
-	}
-
-	details := false
-	for {
-		// The failure keeps its own screen: asking for the raw output redraws
-		// it with the output in place, rather than below the menu that offered it.
-		a.screen(a.current)
-		a.console.Alert(string(category), failure.NextStep)
-		if details {
-			a.console.Bullets(a.detailLines())
-		}
-
-		choices := make([]Choice, 0, len(ways)+2)
-		for _, way := range ways {
-			choices = append(choices, Choice{Label: way.label, Detail: way.detail})
-		}
-		choices = append(choices,
-			Choice{Label: detailsLabel(details), Detail: "the raw output caxxxd kept", Apart: true},
-			quitChoice,
-		)
-
-		picked, err := a.prompt.Choose("What now?", choices, 0)
-		if errors.Is(err, ErrBack) {
-			a.queueRunning = false
-			a.resetForNextDownload()
-			return stageSource, nil
-		}
-		if err != nil {
-			return fallback, err
-		}
-
-		switch {
-		case picked < len(ways):
-			switch ways[picked].next {
-			case stageDownload:
-			case stageQueue:
-				// The skipped item is done with. The queue keeps the rest.
-				a.resetForNextDownload()
-			default:
-				a.queueRunning = false
-			}
-			return ways[picked].next, nil
-		case picked == len(ways):
-			details = !details
-		default:
-			return fallback, errQuit
-		}
-	}
-}
-
-func detailsLabel(shown bool) string {
-	if shown {
-		return "Hide details"
-	}
-	return "Show details"
-}
-
-// detailLines is the raw diagnostic tail kept for the details section.
-func (a *App) detailLines() []string {
-	if len(a.logs) > 0 {
-		return a.logs
-	}
-	if a.failure.Detail == "" {
-		return []string{"No diagnostic output was captured."}
-	}
-	return strings.Split(a.failure.Detail, "\n")
 }

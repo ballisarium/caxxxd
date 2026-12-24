@@ -17,7 +17,7 @@ func TestCookieSuccessDoesNotHideDownloadFailure(t *testing.T) {
 	failure := classifyDownloadError(errors.New("exit status 1"), []string{
 		"Extracted 42 cookies from chrome", "ERROR: HTTP Error 403: Forbidden",
 	})
-	if failure.Category != FailureNetwork {
+	if failure.Category != FailureAccess {
 		t.Fatalf("category = %s, want access error", failure.Category)
 	}
 }
@@ -49,7 +49,7 @@ func TestSiteCookieRequestIsNotACookieReadFailure(t *testing.T) {
 				"Extracted 42 cookies from chrome (3 could not be decrypted)", output,
 			}),
 		} {
-			if failure.Category != FailureUnavailable || !strings.Contains(failure.NextStep, "caxxxd --cookies") {
+			if failure.Category != FailureSignIn || !strings.Contains(failure.NextStep, "caxxxd --cookies") {
 				t.Errorf("%s\ngot %s: %s", output, failure.Category, failure.NextStep)
 			}
 		}

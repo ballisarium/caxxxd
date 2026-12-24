@@ -1,25 +1,79 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/ballisarium/caxxxd/internal/ui"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
-// playlistRun is what one run of yt-dlp made of a playlist.
+// playlistRun is what has become of a playlist. It outlives a run of yt-dlp, so that
+// going on asks only for what is still missing.
 type playlistRun struct {
-	item     ytdlp.Item
+	// choice is what the files were made with. Another one makes other files.
+	choice string
+	// nested means that the places and totals below are those of a list inside the
+	// list, which say nothing about the whole.
+	nested bool
+	item   ytdlp.Item
+
+	// done names the items that have their file, the way yt-dlp's own list of
+	// downloaded items does, and at says where in the list they are.
+	done map[string]bool
+	at   map[int]bool
+	// there are the files that were on disk before.
+	there []string
+	files []string
+	// trouble is what yt-dlp said about an item, by its ID, or by its place when it
+	// was already being downloaded.
+	trouble   map[string]string
+	troubleAt map[int]string
+
 	previews map[string]bool
-	files    []string
 
 	// reached is as far as the bar has got. An item made of two streams counts
 	// from zero twice, and the bar of the whole list must not go back for it.
 	reached float64
 }
+
+// begin prepares for a run and names the items it can leave out. finished are the
+// files that are on disk already, by the place of their item.
+func (r *playlistRun) begin(entries []ytdlp.Entry, nested bool, choice string, finished map[int]string) (skip []string) {
+	if r.choice != choice || r.done == nil {
+		*r = playlistRun{choice: choice, nested: nested, done: map[string]bool{}, at: map[int]bool{}}
+	}
+	r.item, r.reached, r.there = ytdlp.Item{}, 0, nil
+	r.trouble, r.troubleAt = map[string]string{}, map[int]string{}
+
+	for _, entry := range entries {
+		path, onDisk := finished[entry.Position]
+		if onDisk && !slices.Contains(r.files, path) && !slices.Contains(r.there, path) {
+			r.there = append(r.there, path)
+		}
+		if onDisk || r.has(entry) {
+			r.at[entry.Position] = true
+			if entry.ID != "" && entry.Site != "" {
+				r.done[ytdlp.ArchiveLine(entry.Site, entry.ID)] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(r.done))
+}
+
+// has reports whether the item has its file. A list can name one item twice.
+func (r *playlistRun) has(entry ytdlp.Entry) bool {
+	return !r.nested && r.at[entry.Position] || entry.ID != "" && r.done[ytdlp.ArchiveLine(entry.Site, entry.ID)]
+}
+
+// empty reports whether there is nothing to show for the list.
+func (r *playlistRun) empty() bool { return len(r.done)+len(r.at) == 0 }
 
 // next moves on to another item.
 func (r *playlistRun) next(item ytdlp.Item) {
@@ -27,15 +81,110 @@ func (r *playlistRun) next(item ytdlp.Item) {
 	r.reached = 0
 }
 
+// got counts the current item as done.
+func (r *playlistRun) got() {
+	if !r.nested && r.item.Position > 0 {
+		r.at[r.item.Position] = true
+	}
+	if r.item.ID != "" && r.item.Site != "" {
+		r.done[ytdlp.ArchiveLine(r.item.Site, r.item.ID)] = true
+	}
+}
+
 // saved counts a finished file.
 func (r *playlistRun) saved(path string) {
+	if !fileDelivered(path) {
+		return
+	}
+	for _, other := range slices.Concat(r.files, r.there) {
+		if other != path && strings.EqualFold(other, path) && sameFile(other, path) {
+			// macOS takes both names for one file, and yt-dlp took it for this item.
+			r.troubleAt[r.item.Position] = "ERROR: Its file would have the name of another one, but for capital letters"
+			return
+		}
+	}
+	r.got()
 	if r.item.Preview {
 		if r.previews == nil {
 			r.previews = map[string]bool{}
 		}
 		r.previews[path] = true
 	}
-	r.files = append(r.files, path)
+	if !slices.Contains(r.files, path) {
+		r.files = append(r.files, path)
+	}
+}
+
+func sameFile(first, second string) bool {
+	one, err := os.Stat(first)
+	if err != nil {
+		return false
+	}
+	two, err := os.Stat(second)
+	return err == nil && os.SameFile(one, two)
+}
+
+// troubleWith is how yt-dlp starts an error about one item.
+var troubleWith = regexp.MustCompile(`^ERROR: \[[^\]]+\] ([^:\s]+): `)
+
+// hear remembers what went wrong with which item.
+func (r *playlistRun) hear(line string) {
+	match := troubleWith.FindStringSubmatch(line)
+	switch {
+	case !reportsError(line) || r.trouble == nil:
+	case match != nil:
+		r.trouble[match[1]] = line
+	case r.item.Position > 0 && !r.nested:
+		r.troubleAt[r.item.Position] = line
+	}
+}
+
+// lost is an item of the list that has no file.
+type lost struct {
+	entry ytdlp.Entry
+	// reason is why, in a few words. passing means that it can be different the
+	// next time.
+	reason  string
+	passing bool
+}
+
+// missing are the items without a file. A list of lists does not say what they are.
+func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
+	if r.nested {
+		return nil
+	}
+	var all []lost
+	for _, entry := range entries {
+		if r.has(entry) {
+			continue
+		}
+		item := lost{entry: entry, reason: "yt-dlp gave no reason", passing: true}
+		line := r.trouble[entry.ID]
+		if line == "" {
+			line = r.troubleAt[entry.Position]
+		}
+		if line != "" {
+			item.reason, item.passing = troubleLabel(line)
+		} else if entry.Gone {
+			item.reason, item.passing = "removed or private", false
+		}
+		all = append(all, item)
+	}
+	return all
+}
+
+// troubleLabel puts an error of yt-dlp in a few words.
+func troubleLabel(line string) (label string, passing bool) {
+	failure := classifyDownloadError(errors.New(line), []string{line})
+	switch failure.Category {
+	case FailureTool:
+		text := troubleWith.ReplaceAllString(line, "")
+		return ytdlp.SafeDiagnostic(strings.TrimSpace(strings.TrimPrefix(text, "ERROR:"))), true
+	case FailureNetwork, FailureTooMany, FailureRobot, FailureProcessing, FailureDiskFull, FailureNotStarted:
+		passing = true
+	}
+	label = string(failure.Category)
+	return strings.ToLower(label[:1]) + label[1:], passing
 }
 
 // sample turns the progress of one item into that of the whole list. The title
@@ -46,7 +195,16 @@ func (r *playlistRun) sample(part ui.Sample) ui.Sample {
 	}
 
 	position := fmt.Sprintf("item %d", r.item.Index)
-	if r.item.Total > 0 {
+	switch {
+	case r.nested:
+		// The numbers are those of the inner list, so there is no bar for the whole.
+		if r.item.Total > 0 {
+			position = fmt.Sprintf("%d of %d", r.item.Index, r.item.Total)
+		}
+		if r.item.List != "" {
+			position = r.item.List + " | " + position
+		}
+	case r.item.Total > 0:
 		position = fmt.Sprintf("%d of %d", r.item.Index, r.item.Total)
 		done := part.Fraction
 		if !part.Known {
@@ -62,27 +220,11 @@ func (r *playlistRun) sample(part ui.Sample) ui.Sample {
 	return part
 }
 
-// verify keeps the files that are really there.
-func (r *playlistRun) verify() {
-	present := r.files[:0]
-	for _, path := range r.files {
-		if fileDelivered(path) {
-			present = append(present, path)
-		}
-	}
-	r.files = present
-}
-
 // folders groups the files by where they are, in the order they were saved. A
-// list of lists has a folder for each. A file saved twice is counted once.
-func (r *playlistRun) folders() (order []string, files map[string][]string) {
+// list of lists has a folder for each.
+func folders(paths []string) (order []string, files map[string][]string) {
 	files = map[string][]string{}
-	counted := map[string]bool{}
-	for _, path := range r.files {
-		if counted[path] {
-			continue
-		}
-		counted[path] = true
+	for _, path := range paths {
 		folder := filepath.Dir(path)
 		if files[folder] == nil {
 			order = append(order, folder)
@@ -90,17 +232,6 @@ func (r *playlistRun) folders() (order []string, files map[string][]string) {
 		files[folder] = append(files[folder], path)
 	}
 	return order, files
-}
-
-// fileCount is how many files there are, which is fewer than the items that were
-// saved when the list repeats itself.
-func (r *playlistRun) fileCount() int {
-	count := 0
-	_, files := r.folders()
-	for _, paths := range files {
-		count += len(paths)
-	}
-	return count
 }
 
 func fileDelivered(path string) bool {
@@ -125,62 +256,31 @@ func counted(number int, noun string) string {
 	return fmt.Sprintf("%d %ss", number, noun)
 }
 
-// playlistShort reports whether something of the list is known to be missing.
-func (a *App) playlistShort() bool {
-	return !a.info.Nested && len(a.playlist.files) < a.info.Items
+// entries are the items of the list that were asked for.
+func (a *App) entries() []ytdlp.Entry { return a.info.Entries }
+
+// choiceKey tells apart the runs of a list that make different files.
+func (a *App) choiceKey() string {
+	return fmt.Sprint([]any{a.url, a.outputDir, a.mode, a.audioFormat, a.container, a.maxHeight})
 }
 
 // savedLabel says how much of the list is on disk, against how much there is
 // when that is known.
 func (a *App) savedLabel() string {
 	if a.info.Nested {
-		return counted(a.playlist.fileCount(), "file")
+		return counted(len(a.playlist.files), "file")
 	}
-	return fmt.Sprintf("%d of %s", len(a.playlist.files), counted(a.info.Items, "item"))
-}
-
-// completedLabel names what has just been downloaded.
-func (a *App) completedLabel() string {
-	if !a.info.Playlist {
-		return filepath.Base(a.completedPath)
-	}
-	label := a.info.Title + " · " + counted(a.playlist.fileCount(), "file")
-	if previews := a.playlist.previewCount(); previews > 0 {
-		label += fmt.Sprintf(", %d of them short previews", previews)
-	}
-	return label
+	entries := a.entries()
+	return fmt.Sprintf("%d of %s", len(entries)-len(a.playlist.missing(entries)), counted(len(entries), "item"))
 }
 
 // playlistFolder is where to look for the files: their own folder, or the
 // destination when a list of lists left several.
 func (a *App) playlistFolder() string {
-	folders, _ := a.playlist.folders()
-	if len(folders) == 1 {
+	if folders, _ := folders(slices.Concat(a.playlist.files, a.playlist.there)); len(folders) == 1 {
 		return folders[0]
 	}
 	return a.outputDir
-}
-
-// playlistFields is what the result of a playlist shows.
-func (a *App) playlistFields() []ui.Field {
-	folders, files := a.playlist.folders()
-	var size int64
-	for _, folder := range folders {
-		size += sizeOf(files[folder])
-	}
-	summary := counted(a.playlist.fileCount(), "file") + " · " + ui.FormatBytes(size)
-	if len(folders) > 1 {
-		summary += " · " + counted(len(folders), "folder")
-	}
-
-	fields := []ui.Field{
-		{Label: "Saved", Value: summary},
-		{Label: "Folder", Value: collapseHome(a.playlistFolder(), a.options.Home)},
-	}
-	if note := previewNote(a.playlist.previewCount()); note != "" {
-		fields = append(fields, ui.Field{Label: "Previews", Value: note, Whole: true})
-	}
-	return fields
 }
 
 func (r *playlistRun) previewCount() int {
@@ -225,27 +325,4 @@ func sizeOf(paths []string) int64 {
 		}
 	}
 	return size
-}
-
-// reportPartial says what of a playlist was saved and offers to go on. One item
-// that is gone must not hide the others, nor pass unnoticed among them.
-func (a *App) reportPartial() (stage, error) {
-	reason := "yt-dlp reported no error for the rest"
-	if slices.ContainsFunc(a.logs, reportsError) {
-		reason = "the details say why the rest is missing"
-	}
-	next, err := a.reportFailure(Failure{
-		Category: FailurePartial,
-		NextStep: a.savedLabel() + " saved, and " + reason + ". Look in " +
-			collapseHome(a.playlistFolder(), a.options.Home) +
-			". Trying again keeps what is there and asks for the rest once more.",
-	},
-		recovery{"Try again", "fetch what is missing", stageDownload},
-		recovery{"Keep what was saved", "go on without the rest", stageResult},
-		recovery{"Change something", "go back to the review", stageReview},
-	)
-	if err == nil && next == stageResult {
-		return a.reportSuccess("Saved in part")
-	}
-	return next, err
 }

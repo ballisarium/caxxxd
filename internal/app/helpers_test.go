@@ -213,10 +213,8 @@ type scriptPrompter struct {
 	t       *testing.T
 	answers []answer
 	index   int
-	// Existing tests focus on later decisions. They keep the new default
-	// behaviour by accepting the whole-video range unless a range test opts in.
-	autoWholeVideo bool
-	autoSource     bool
+	// Most tests are about what comes after the opening menu.
+	autoSource bool
 	// onAsk runs whenever a question is about to be answered.
 	onAsk func()
 
@@ -233,7 +231,7 @@ type menu struct {
 }
 
 func script(answers ...answer) *scriptPrompter {
-	return &scriptPrompter{answers: answers, autoWholeVideo: true, autoSource: true}
+	return &scriptPrompter{answers: answers, autoSource: true}
 }
 
 func (s *scriptPrompter) next(kind answerKind, question string) (answer, bool) {
@@ -286,14 +284,6 @@ func (s *scriptPrompter) Choose(question string, choices []app.Choice, _ int) (i
 		details = append(details, choice.Detail)
 	}
 	s.menus = append(s.menus, menu{question: question, labels: labels, details: details})
-	if strings.HasPrefix(question, "Time range") && s.autoWholeVideo {
-		for index, choice := range choices {
-			if choice.Label == "Whole video" {
-				return index, nil
-			}
-		}
-	}
-
 	reply, ok := s.next(answerChoice, question)
 	if !ok {
 		return 0, app.ErrInterrupted
@@ -437,10 +427,17 @@ func (s *session) run() *session {
 	s.t.Helper()
 
 	done := make(chan error, 1)
-	go func() { done <- s.app.Run(context.Background()) }()
+	go func() {
+		// A wrong script ends this goroutine without an answer.
+		defer close(done)
+		done <- s.app.Run(context.Background())
+	}()
 
 	select {
-	case err := <-done:
+	case err, answered := <-done:
+		if !answered {
+			s.t.FailNow()
+		}
 		s.err = err
 	case <-time.After(10 * time.Second):
 		s.t.Fatal("the session did not finish; the script is probably missing an answer")

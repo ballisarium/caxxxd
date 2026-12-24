@@ -1,0 +1,469 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ballisarium/caxxxd/internal/domain"
+	"github.com/ballisarium/caxxxd/internal/ui"
+	"github.com/ballisarium/caxxxd/internal/ytdlp"
+)
+
+// endDone records what was saved and shows it, or goes on with the queue.
+func (a *App) endDone(ctx context.Context) (stage, error) {
+	a.recordHistory()
+	if a.inBatch() {
+		state, detail := resultSaved, "saved"
+		if missing := a.playlist.missing(a.entries()); a.info.Playlist && len(missing) > 0 {
+			state, detail = resultPartial, a.savedLabel()+" saved"
+		}
+		detail = strings.Join(append([]string{detail}, a.notes...), " · ")
+		return a.nextInQueue(ctx, queueResult{state: state, label: a.completedLabel(), detail: detail, path: a.resultPath()})
+	}
+	a.queueRunning = false
+	if a.info.Playlist {
+		return a.reportPlaylist(ctx, false)
+	}
+	return a.reportSuccess(ctx)
+}
+
+// endThere is a download that would only make a file that exists. yt-dlp would
+// write its tags over the ones the owner may have changed.
+func (a *App) endThere(ctx context.Context, path string) (stage, error) {
+	a.completedPath = path
+	if a.inBatch() {
+		return a.nextInQueue(ctx, queueResult{state: resultThere, label: a.completedLabel(), detail: "already there", path: path})
+	}
+	a.queueRunning = false
+
+	for {
+		a.screen(stageDownload)
+		a.console.PanelFields("You already have this file", a.fileFields())
+		picked, err := a.prompt.Choose("What now?", []Choice{
+			{Label: "Open file", Detail: "open with your default app"},
+			{Label: "Reveal in Finder", Detail: "show the file in Finder"},
+			{Label: "Download again", Detail: "replace this file with a new one"},
+			{Label: "Download another", Detail: "choose a new link or web page"},
+			backChoice,
+		}, 0)
+		if err != nil {
+			return stageReview, err
+		}
+		switch picked {
+		case 0:
+			a.open()
+		case 1:
+			a.reveal()
+		case 2:
+			a.replace = true
+			return stageDownload, nil
+		case 3:
+			a.resetForNextDownload()
+			return stageSource, nil
+		default:
+			return stageReview, nil
+		}
+	}
+}
+
+// endStopped is a download the user stopped. What has arrived stays where it is,
+// and yt-dlp goes on from there the next time.
+func (a *App) endStopped(ctx context.Context) (stage, error) {
+	a.queueRunning = false
+	if a.info.Playlist && !a.playlist.empty() {
+		if len(a.playlist.files) > 0 {
+			a.recordHistory()
+		}
+		return a.reportPlaylist(ctx, true)
+	}
+	switch {
+	case a.mode == domain.MediaModeSubtitles, a.mode == domain.MediaModeCover:
+		a.carry("Download cancelled", "Nothing was saved.")
+	case a.options.Section != nil && a.completedPath != "":
+		a.carry("Clipping cancelled",
+			"The part has arrived, but it was not cut exactly yet. It is kept as "+shown(filepath.Base(a.completedPath)))
+	default:
+		a.carry("Download cancelled",
+			"What had already downloaded is kept in the destination.",
+			"Starting the same download again picks up from there.")
+	}
+	return stageReview, nil
+}
+
+// endFailed explains what went wrong. A queue goes on when the reason lies with
+// the item, and stops when the next one would fail the same way.
+func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
+	failure := a.explain(err)
+	if a.inBatch() && !failure.stopsQueue() {
+		return a.nextInQueue(ctx, queueResult{
+			state: resultFailed, label: queueTitle(a.info), detail: lowerFirst(string(failure.Category)), failure: failure,
+		})
+	}
+
+	again := recovery{"Try again", "resume the same download where supported", stageDownload}
+	change := recovery{"Change something", "go back to the review", stageReview}
+	switch {
+	case failure.Category == FailureStream:
+		return a.reportFailure(failure,
+			recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture}, change)
+	case a.capture != nil:
+		return a.reportFailure(failure, again, change,
+			recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture})
+	case failure.Category == FailureOutputDirectory:
+		change.detail = "choose another folder"
+		return a.reportFailure(failure, change, again)
+	default:
+		return a.reportFailure(failure, again, change)
+	}
+}
+
+// fileFields say where the file is. The card shortens a folder from its front. A
+// name is shown in full, because it ends in what was chosen.
+func (a *App) fileFields() []ui.Field {
+	return []ui.Field{
+		{Label: "File", Value: shown(filepath.Base(a.completedPath)), Whole: true},
+		{Label: "Folder", Value: shown(collapseHome(filepath.Dir(a.completedPath), a.options.Home))},
+	}
+}
+
+// noteFields are the things worth knowing about a download that went well.
+func (a *App) noteFields() []ui.Field {
+	var fields []ui.Field
+	for index, note := range a.notes {
+		label := ""
+		if index == 0 {
+			label = "Note"
+		}
+		fields = append(fields, ui.Field{Label: label, Value: ytdlp.SafeDiagnostic(note), Whole: true})
+	}
+	return fields
+}
+
+// reportSuccess is the end of a single item.
+func (a *App) reportSuccess(ctx context.Context) (stage, error) {
+	fields := a.fileFields()
+	for _, cover := range a.covers {
+		if cover != a.completedPath {
+			fields = append(fields, ui.Field{Label: "Cover", Value: shown(filepath.Base(cover))})
+		}
+	}
+	fields = append(fields, a.noteFields()...)
+
+	for {
+		// Redrawn on every pass so that revealing the file, which has something
+		// of its own to say, does not stack up under the menu.
+		a.screen(stageDownload)
+		a.console.SuccessFields("Download complete", fields)
+
+		const open, reveal = 0, 1
+		next, picked, err := a.whatNow(ctx, []Choice{
+			{Label: "Open file", Detail: "open with your default app"},
+			{Label: "Reveal in Finder", Detail: "show the file in Finder"},
+		})
+		switch {
+		case err != nil || picked < 0:
+			return next, err
+		case picked == open:
+			a.open()
+		case picked == reveal:
+			a.reveal()
+		}
+	}
+}
+
+// whatNow asks what to do after a result. It handles the ways out that are the
+// same everywhere, and returns the index of any other choice, or -1.
+func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked int, err error) {
+	own := len(choices)
+	choices = append(slices.Clip(choices), Choice{Label: "Download another", Detail: "choose a new link or web page, or paste a link"})
+	more := -1
+	if len(a.queue) > 0 {
+		more = len(choices)
+		choices = append(choices, Choice{Label: "Continue queue", Detail: fmt.Sprintf("%d waiting", len(a.queue))})
+	}
+	choices = append(choices, quitChoice)
+
+	picked, pasted, err := a.chooseOrPaste("What now?", choices, 0)
+	switch {
+	case errors.Is(err, ErrBack), err == nil && pasted == "" && picked == own:
+		a.resetForNextDownload()
+		return stageSource, -1, nil
+	case err != nil:
+		return stageSource, -1, err
+	case pasted != "":
+		a.resetForNextDownload()
+		next, err = a.openText(ctx, pasted, stageSource)
+		return next, -1, err
+	case picked < own:
+		return stageDownload, picked, nil
+	case picked == more:
+		next, err = a.startNextQueued()
+		return next, -1, err
+	default:
+		return stageSource, -1, errQuit
+	}
+}
+
+// chooseOrPaste shows a menu that a pasted link answers as well.
+func (a *App) chooseOrPaste(question string, choices []Choice, initial int) (picked int, pasted string, err error) {
+	if paster, ok := a.prompt.(pastePrompter); ok {
+		return paster.ChooseOrPaste(question, choices, initial)
+	}
+	picked, err = a.prompt.Choose(question, choices, initial)
+	return picked, "", err
+}
+
+// reportPlaylist says what of a list was saved, what was there, and what is
+// missing. One item that is gone must not hide the others, nor pass unnoticed.
+func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
+	missing := a.playlist.missing(a.entries())
+	passing := slices.ContainsFunc(missing, func(item lost) bool { return item.passing })
+
+	type row struct {
+		choice Choice
+		act    func() (stage, bool, error)
+	}
+	stay := func(act func() error) func() (stage, bool, error) {
+		return func() (stage, bool, error) { return stageDownload, false, act() }
+	}
+	again := row{
+		Choice{Label: "Try the missing ones again", Detail: "keep what is there and ask for the rest"},
+		func() (stage, bool, error) { return stageDownload, true, nil },
+	}
+	rows := []row{{
+		Choice{Label: "Open folder", Detail: "show the files in Finder"},
+		stay(func() error {
+			if err := a.options.OpenFile(a.playlistFolder()); err != nil {
+				a.carryHint("Could not open Finder. The files are still where it says above.")
+			}
+			return nil
+		}),
+	}}
+	switch {
+	case stopped:
+		again.choice = Choice{Label: "Continue", Detail: "keep what is there and go on with the rest"}
+		rows = append([]row{again}, rows...)
+	case passing:
+		rows = append([]row{again}, rows...)
+	case len(missing) > 0:
+		rows = append(rows, again)
+	}
+	if len(missing) > 0 {
+		rows = append(rows, row{
+			Choice{Label: "Show what is missing", Detail: counted(len(missing), "item")},
+			stay(func() error { return a.showMissing(missing) }),
+		})
+	}
+
+	for {
+		a.screen(stageDownload)
+		fields := append(a.playlistFields(len(missing)), a.noteFields()...)
+		switch {
+		case stopped:
+			a.console.PanelFields("Stopped", fields)
+		case len(missing) > 0:
+			a.console.AlertFields(string(FailurePartial), fields)
+		case len(a.playlist.files) == 0:
+			a.console.PanelFields("You already have all of it", fields)
+		default:
+			a.console.SuccessFields("Download complete", fields)
+		}
+
+		choices := make([]Choice, len(rows))
+		for index, row := range rows {
+			choices[index] = row.choice
+		}
+		next, picked, err := a.whatNow(ctx, choices)
+		if err != nil || picked < 0 {
+			return next, err
+		}
+		next, leave, err := rows[picked].act()
+		if err != nil || leave {
+			return next, err
+		}
+	}
+}
+
+// showMissing lists the items without a file and why they have none.
+func (a *App) showMissing(missing []lost) error {
+	a.screen(stageDownload)
+	choices := make([]Choice, 0, len(missing)+1)
+	choices = append(choices, backChoice)
+	for _, item := range missing {
+		title := item.entry.Title
+		if title == "" {
+			title = item.entry.ID
+		}
+		choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", item.entry.Position, title), Detail: item.reason})
+	}
+	_, err := a.prompt.Choose("What is missing", choices, 0)
+	if errors.Is(err, ErrBack) {
+		return nil
+	}
+	return err
+}
+
+// playlistFields is what the result of a playlist shows.
+func (a *App) playlistFields(missing int) []ui.Field {
+	folders, _ := folders(slices.Concat(a.playlist.files, a.playlist.there))
+	var fields []ui.Field
+	if files := a.playlist.files; len(files) > 0 {
+		saved := counted(len(files), "file") + " · " + ui.FormatBytes(sizeOf(files))
+		if len(folders) > 1 {
+			saved += " · " + counted(len(folders), "folder")
+		}
+		fields = append(fields, ui.Field{Label: "Saved", Value: saved})
+	}
+	if there := len(a.playlist.there); there > 0 {
+		fields = append(fields, ui.Field{Label: "Already there", Value: counted(there, "file")})
+	}
+	if missing > 0 {
+		fields = append(fields, ui.Field{Label: "Missing", Value: fmt.Sprintf("%d of %s", missing, counted(len(a.entries()), "item"))})
+	}
+	fields = append(fields, ui.Field{Label: "Folder", Value: shown(collapseHome(a.playlistFolder(), a.options.Home))})
+	if note := previewNote(a.playlist.previewCount()); note != "" {
+		fields = append(fields, ui.Field{Label: "Previews", Value: note, Whole: true})
+	}
+	return fields
+}
+
+// completedLabel names what has just been downloaded.
+func (a *App) completedLabel() string {
+	if !a.info.Playlist {
+		return shown(filepath.Base(a.completedPath))
+	}
+	label := a.info.Title + " · " + counted(len(a.playlist.files)+len(a.playlist.there), "file")
+	if previews := a.playlist.previewCount(); previews > 0 {
+		label += fmt.Sprintf(", %d of them short previews", previews)
+	}
+	return label
+}
+
+// resultPath is what Finder is pointed at.
+func (a *App) resultPath() string {
+	if a.info.Playlist {
+		return a.playlistFolder()
+	}
+	return a.completedPath
+}
+
+func (a *App) open() {
+	if err := a.options.OpenFile(a.completedPath); err != nil {
+		a.carryHint("Could not open the file. Use Reveal in Finder to choose an app.")
+	}
+}
+
+func (a *App) reveal() {
+	if err := a.options.RevealFile(a.completedPath); err != nil {
+		a.carryHint("Could not open Finder. The file is still where it says above.")
+	}
+}
+
+// recovery is one way out of a failure, offered as a menu row.
+type recovery struct {
+	label  string
+	detail string
+	next   stage
+}
+
+// reportFailure explains what went wrong and offers the ways forward. The raw
+// output is kept behind a choice: it is the second question someone asks, not
+// the first.
+func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
+	if a.current == stageDownload && len(a.queue) > 0 {
+		ways = append(ways, recovery{"Skip item and view queue", "keep the remaining selections", stageQueue})
+	}
+	failure.Detail = ytdlp.SafeDiagnostic(failure.Detail)
+	if failure.Category == FailureNone {
+		failure.Category = FailureTool
+	}
+	a.failure = failure
+
+	fallback := stageLink
+	if len(ways) > 0 {
+		fallback = ways[0].next
+	}
+
+	details := false
+	for {
+		// The failure keeps its own screen: asking for the raw output redraws
+		// it with the output in place, rather than below the menu that offered it.
+		a.screen(a.current)
+		a.console.Alert(string(failure.Category), failure.NextStep)
+		if details {
+			a.console.Bullets(a.detailLines())
+		}
+
+		choices := make([]Choice, 0, len(ways)+2)
+		for _, way := range ways {
+			choices = append(choices, Choice{Label: way.label, Detail: way.detail})
+		}
+		choices = append(choices,
+			Choice{Label: detailsLabel(details), Detail: "the raw output caxxxd kept", Apart: true},
+			quitChoice,
+		)
+
+		picked, err := a.prompt.Choose("What now?", choices, 0)
+		if errors.Is(err, ErrBack) {
+			// One step back: to the choices that led here, or to the link.
+			a.queueRunning = false
+			if a.current == stageDownload {
+				return stageReview, nil
+			}
+			return fallback, nil
+		}
+		if err != nil {
+			return fallback, err
+		}
+
+		switch {
+		case picked < len(ways):
+			switch ways[picked].next {
+			case stageDownload:
+			case stageQueue:
+				// The skipped item is done with. The queue keeps the rest.
+				a.resetForNextDownload()
+			default:
+				a.queueRunning = false
+			}
+			return ways[picked].next, nil
+		case picked == len(ways):
+			details = !details
+		default:
+			return fallback, errQuit
+		}
+	}
+}
+
+func detailsLabel(shown bool) string {
+	if shown {
+		return "Hide details"
+	}
+	return "Show details"
+}
+
+// detailLines is the raw diagnostic tail kept for the details section.
+func (a *App) detailLines() []string {
+	if len(a.logs) > 0 {
+		return a.logs
+	}
+	if a.failure.Detail == "" {
+		return []string{"No diagnostic output was captured."}
+	}
+	return strings.Split(a.failure.Detail, "\n")
+}
+
+// shown makes a path fit to be drawn. The real one can hold characters a terminal
+// would act on.
+func shown(path string) string { return ytdlp.SafeDiagnostic(path) }
+
+func lowerFirst(text string) string {
+	if text == "" {
+		return ""
+	}
+	return strings.ToLower(text[:1]) + text[1:]
+}

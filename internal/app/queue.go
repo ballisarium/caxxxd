@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -148,10 +149,38 @@ type queuedDownload struct {
 	audioFormat domain.AudioFormat
 	manual      manualSelection
 	subtitle    ytdlp.SubtitleTrack
+	cover       domain.CoverUse
 	outputDir   string
 	section     *domain.TimeRange
 	captureID   int
 	capture     *managedCapture
+}
+
+// selection is what has been chosen, with a lease of its own on the browser.
+func (a *App) selection() (queuedDownload, error) {
+	capture, err := a.retainCurrentCapture()
+	if err != nil {
+		return queuedDownload{}, err
+	}
+	captureID := a.captureID
+	if capture == nil {
+		captureID = 0
+	}
+	return queuedDownload{
+		url:         a.url,
+		info:        cloneMediaInfo(a.info),
+		mode:        a.mode,
+		maxHeight:   a.maxHeight,
+		container:   a.container,
+		audioFormat: a.audioFormat,
+		manual:      a.manual,
+		subtitle:    a.subtitle,
+		cover:       a.cover,
+		outputDir:   a.outputDir,
+		section:     cloneTimeRange(a.options.Section),
+		captureID:   captureID,
+		capture:     capture,
+	}, nil
 }
 
 // enqueueCurrent saves the reviewed item, then returns to the source that can
@@ -161,37 +190,19 @@ func (a *App) enqueueCurrent() (stage, error) {
 	if a.url == "" {
 		return a.currentQueueSource(), errors.New("cannot queue an item without a media URL")
 	}
-	capture, err := a.retainCurrentCapture()
+	item, err := a.selection()
 	if err != nil {
 		return a.currentQueueSource(), err
 	}
-	captureID := a.captureID
-	if capture == nil {
-		captureID = 0
-	}
-
-	section := cloneTimeRange(a.options.Section)
-	a.queue = append(a.queue, queuedDownload{
-		url:         a.url,
-		info:        cloneMediaInfo(a.info),
-		mode:        a.mode,
-		maxHeight:   a.maxHeight,
-		container:   a.container,
-		audioFormat: a.audioFormat,
-		manual:      a.manual,
-		subtitle:    a.subtitle,
-		outputDir:   a.outputDir,
-		section:     section,
-		captureID:   captureID,
-		capture:     capture,
-	})
+	a.queue = append(a.queue, item)
 
 	a.url = ""
 	a.info = ytdlp.MediaInfo{}
 	a.captureConfig = ""
 	a.captureID = 0
 	a.mode = ""
-	a.maxHeight = 0
+	a.repeated = false
+	a.restoreChoices()
 	a.subtitle = ytdlp.SubtitleTrack{}
 	a.clearManualSelection()
 	if !a.sectionFixed {
@@ -260,6 +271,7 @@ func (a *App) askQueue() (stage, error) {
 			return stageQueue, err
 		}
 		if picked == startIndex && startIndex >= 0 {
+			a.clearResults()
 			return a.startNextQueued()
 		}
 		if picked == backIndex {
@@ -317,6 +329,7 @@ func (a *App) startNextQueued() (stage, error) {
 	a.audioFormat = item.audioFormat
 	a.manual = item.manual
 	a.subtitle = item.subtitle
+	a.cover = item.cover
 	a.outputDir = item.outputDir
 	a.options.Section = cloneTimeRange(item.section)
 	a.captureID = item.captureID
@@ -325,7 +338,7 @@ func (a *App) startNextQueued() (stage, error) {
 	if item.capture != nil {
 		a.capture = item.capture
 	}
-	a.completedPath = ""
+	a.completedPath, a.covers, a.notes = "", nil, nil
 	a.playlist = playlistRun{}
 	a.failure = Failure{}
 	a.logs = nil
@@ -333,23 +346,170 @@ func (a *App) startNextQueued() (stage, error) {
 	return stageDownload, nil
 }
 
-func (a *App) closeQueuedCaptures() error {
-	var closeErrors []error
-	for index := range a.queue {
-		if a.queue[index].capture != nil {
-			if err := a.queue[index].capture.Close(); err != nil {
-				closeErrors = append(closeErrors, err)
+// resultState is what became of a queued download.
+type resultState int
+
+const (
+	resultSaved resultState = iota
+	resultThere
+	resultPartial
+	resultFailed
+)
+
+// queueResult is one line of what a queue has done.
+type queueResult struct {
+	state  resultState
+	label  string
+	detail string
+	path   string
+	// failure and item are kept for what was not saved, or not all of it.
+	failure Failure
+	item    queuedDownload
+}
+
+func (r queueResult) unfinished() bool { return r.state == resultPartial || r.state == resultFailed }
+
+// inBatch reports whether the current download is one of several. They follow each
+// other without a question, and what became of them is shown at the end.
+func (a *App) inBatch() bool {
+	return a.queueRunning && len(a.queue)+len(a.results) > 0
+}
+
+// nextInQueue notes a result and goes on.
+func (a *App) nextInQueue(ctx context.Context, result queueResult) (stage, error) {
+	if result.unfinished() {
+		item, err := a.selection()
+		if err != nil {
+			return stageQueue, err
+		}
+		result.item = item
+	}
+	a.results = append(a.results, result)
+	if len(a.queue) > 0 {
+		if result.state == resultFailed {
+			a.carryHint("Not saved: " + result.label + " · " + result.detail)
+		} else {
+			a.carryHint("Completed: " + result.label)
+		}
+		return a.startNextQueued()
+	}
+	return a.reportQueue(ctx)
+}
+
+// reportQueue is the end of a queue: what was saved, and what was not and why.
+func (a *App) reportQueue(ctx context.Context) (stage, error) {
+	a.queueRunning = false
+	if err := a.closeCapture(); err != nil {
+		a.carry("Browser cleanup failed", err.Error())
+	}
+	counts := map[resultState]int{}
+	for _, result := range a.results {
+		counts[result.state]++
+	}
+	var fields []ui.Field
+	for _, line := range []struct {
+		state resultState
+		label string
+	}{{resultSaved, "Saved"}, {resultThere, "Already there"}, {resultPartial, "Saved in part"}, {resultFailed, "Not saved"}} {
+		if count := counts[line.state]; count > 0 {
+			fields = append(fields, ui.Field{Label: line.label, Value: counted(count, "download")})
+		}
+	}
+	unfinished := counts[resultPartial] + counts[resultFailed]
+
+	for {
+		a.screen(stageDownload)
+		draw := a.console.SuccessFields
+		if unfinished > 0 {
+			draw = a.console.AlertFields
+		}
+		draw("Queue finished", fields)
+
+		var choices []Choice
+		again := -1
+		if unfinished > 0 {
+			again = 0
+			choices = append(choices, Choice{Label: "Try the unfinished ones again", Detail: counted(unfinished, "download")})
+		}
+		first := len(choices)
+		for index, result := range a.results {
+			choices = append(choices, Choice{Label: fmt.Sprintf("%d · %s", index+1, result.label), Detail: result.detail})
+		}
+		next, picked, err := a.whatNow(ctx, choices)
+		if err != nil || picked < 0 {
+			return next, err
+		}
+		if picked == again {
+			for _, result := range a.results {
+				if result.unfinished() {
+					a.queue = append(a.queue, result.item)
+				}
+			}
+			a.results = slices.DeleteFunc(a.results, queueResult.unfinished)
+			return a.startNextQueued()
+		}
+		if err := a.showResult(a.results[picked-first]); err != nil {
+			return stageQueue, err
+		}
+	}
+}
+
+// showResult opens what was saved, or says why it was not.
+func (a *App) showResult(result queueResult) error {
+	if result.state != resultFailed {
+		show := a.options.RevealFile
+		if result.item.info.Playlist {
+			show = a.options.OpenFile
+		}
+		if err := show(result.path); err != nil {
+			a.carryHint("Could not open Finder.")
+		}
+		return nil
+	}
+	a.screen(stageDownload)
+	a.console.Alert(string(result.failure.Category), result.label, result.failure.NextStep)
+	if result.failure.Detail != "" {
+		a.console.Bullets(strings.Split(ytdlp.SafeDiagnostic(result.failure.Detail), "\n"))
+	}
+	_, err := a.prompt.Choose("What now?", []Choice{backChoice}, 0)
+	if errors.Is(err, ErrBack) {
+		return nil
+	}
+	return err
+}
+
+// clearResults forgets a finished queue and lets go of the browsers it held.
+func (a *App) clearResults() {
+	for _, result := range a.results {
+		if result.item.capture != nil {
+			if err := result.item.capture.Close(); err != nil {
+				a.carry("Browser cleanup failed", err.Error())
 			}
 		}
-		a.queue[index] = queuedDownload{}
 	}
-	a.queue = nil
+	a.results = nil
+}
+
+func (a *App) closeQueuedCaptures() error {
+	var closeErrors []error
+	for _, result := range a.results {
+		if result.item.capture != nil {
+			closeErrors = append(closeErrors, result.item.capture.Close())
+		}
+	}
+	for _, item := range a.queue {
+		if item.capture != nil {
+			closeErrors = append(closeErrors, item.capture.Close())
+		}
+	}
+	a.queue, a.results = nil, nil
 	return errors.Join(closeErrors...)
 }
 
 func cloneMediaInfo(info ytdlp.MediaInfo) ytdlp.MediaInfo {
-	info.Formats = append([]ytdlp.Format(nil), info.Formats...)
-	info.Subtitles = append([]ytdlp.SubtitleTrack(nil), info.Subtitles...)
+	info.Formats = slices.Clone(info.Formats)
+	info.Subtitles = slices.Clone(info.Subtitles)
+	info.Entries = slices.Clone(info.Entries)
 	return info
 }
 
@@ -400,6 +560,8 @@ func queueModeLabel(mode domain.MediaMode) string {
 		return "Audio"
 	case domain.MediaModeSubtitles:
 		return "Subtitles"
+	case domain.MediaModeCover:
+		return "Cover"
 	default:
 		return "Media"
 	}

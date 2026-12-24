@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/ballisarium/caxxxd/internal/browser"
 )
@@ -36,16 +35,7 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 	}
 	stages := []stage{stageLink, stageBrowserPage, stageQueue, stageHistory, stageFolder, stageCookies, stageSources}
 
-	var (
-		picked int
-		pasted string
-		err    error
-	)
-	if paster, ok := a.prompt.(pastePrompter); ok {
-		picked, pasted, err = paster.ChooseOrPaste(sourceQuestion, choices, 0)
-	} else {
-		picked, err = a.prompt.Choose(sourceQuestion, choices, 0)
-	}
+	picked, pasted, err := a.chooseOrPaste(sourceQuestion, choices, 0)
 	if errors.Is(err, ErrBack) {
 		return stageSource, nil
 	}
@@ -53,12 +43,7 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 		return stageSource, err
 	}
 	if pasted != "" {
-		if !browser.ValidURL(pasted) || strings.ContainsFunc(pasted, unicode.IsSpace) {
-			a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
-			return stageSource, nil
-		}
-		a.screen(stageLink)
-		return a.openLink(ctx, pasted)
+		return a.openText(ctx, pasted, stageSource)
 	}
 	if picked < 0 || picked >= len(stages) {
 		return stageSource, errQuit

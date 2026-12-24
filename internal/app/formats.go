@@ -165,7 +165,7 @@ func streamSummary(streams []ytdlp.Format, whole bool) string {
 		approximate bool
 	)
 	for _, stream := range streams {
-		if stream.Height > picture.Height {
+		if stream.Lines() > picture.Lines() {
 			picture = stream
 		}
 		for _, codec := range []string{stream.VideoCodec, stream.AudioCodec} {
@@ -178,20 +178,50 @@ func streamSummary(streams []ytdlp.Format, whole bool) string {
 		total += size
 		approximate = approximate || estimate
 	}
-	if picture.Height == 0 {
+	if picture.Lines() == 0 {
 		return ""
 	}
 
-	resolution := strconv.Itoa(picture.Height) + "p"
-	if picture.FPS > 30 {
+	resolution := strconv.Itoa(picture.Lines()) + "p"
+	if picture.FPS > 30.5 {
 		resolution += fpsLabel(picture)
 	}
 	parts := []string{resolution}
+	if picture.DynamicRange != "" && picture.DynamicRange != "SDR" {
+		parts = append(parts, "HDR")
+	}
 	if len(codecs) > 0 {
 		parts = append(parts, strings.Join(codecs, " + "))
 	}
 	if whole {
 		parts = append(parts, ui.FormatSize(total, approximate))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// soundSummary is what a site says about its sound: enough to tell how good it is.
+func soundSummary(stream ytdlp.Format, whole bool) string {
+	var parts []string
+	if name := codecName(stream.AudioCodec); name != "" {
+		parts = append(parts, name)
+	}
+	if bitrate := stream.AudioBitrate; bitrate > 0 {
+		parts = append(parts, strconv.FormatFloat(bitrate, 'f', 0, 64)+" kbps")
+	}
+	if rate := stream.AudioSampleRate; rate > 0 {
+		parts = append(parts, strconv.FormatFloat(float64(rate)/1000, 'f', -1, 64)+" kHz")
+	}
+	switch stream.AudioChannels {
+	case 0, 2:
+		// Two is what everyone expects.
+	case 1:
+		parts = append(parts, "mono")
+	default:
+		parts = append(parts, strconv.Itoa(stream.AudioChannels)+" channels")
+	}
+	// The size of a stream that has a picture in it is not that of the sound.
+	if size, approximate := stream.EffectiveSize(); whole && size > 0 && stream.Kind == ytdlp.FormatKindAudio {
+		parts = append(parts, ui.FormatSize(size, approximate))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -203,7 +233,8 @@ var codecNames = map[string]string{
 	"hev1": "HEVC", "hvc1": "HEVC", "h265": "HEVC", "x265": "HEVC", "hevc": "HEVC",
 	"av01": "AV1", "av1": "AV1",
 	"vp09": "VP9", "vp9": "VP9", "vp08": "VP8", "vp8": "VP8",
-	"opus": "Opus", "vorbis": "Vorbis",
+	"opus": "Opus", "vorbis": "Vorbis", "flac": "FLAC", "alac": "ALAC",
+	"ec-3": "Dolby Digital Plus", "ac-3": "Dolby Digital",
 	"mp3": "MP3", "mp4a.6b": "MP3", "mp4a.69": "MP3", "mp4a.40.34": "MP3",
 }
 

@@ -25,7 +25,6 @@ const (
 	stageRange
 	stageRangeStart
 	stageRangeEnd
-	stageRangeConfirm
 	stageMode
 	stageVideoQuality
 	stageVideoContainer
@@ -34,6 +33,7 @@ const (
 	stageManualVideo
 	stageManualAudio
 	stageReview
+	stageCover
 	stageDownload
 	stageSource
 	stageSources
@@ -57,9 +57,9 @@ func stepOf(current stage) int {
 	switch current {
 	case stageLink, stageBrowserPage, stageCapture:
 		return 1
-	case stageRange, stageRangeStart, stageRangeEnd, stageRangeConfirm, stageMode:
+	case stageMode:
 		return 2
-	case stageReview:
+	case stageReview, stageCover, stageRange, stageRangeStart, stageRangeEnd:
 		return 4
 	case stageDownload:
 		return 5
@@ -117,7 +117,7 @@ func (a *App) screen(current stage) {
 // is where a new item is chosen.
 func showsMedia(current stage) bool {
 	switch current {
-	case stageRange, stageRangeStart, stageRangeEnd, stageRangeConfirm, stageMode, stageVideoQuality, stageVideoContainer,
+	case stageRange, stageRangeStart, stageRangeEnd, stageMode, stageVideoQuality, stageVideoContainer, stageCover,
 		stageAudioFormat, stageSubtitleTrack, stageManualVideo, stageManualAudio:
 		return true
 	default:
@@ -154,8 +154,6 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.askRangeStart()
 	case stageRangeEnd:
 		return a.askRangeEnd()
-	case stageRangeConfirm:
-		return a.confirmRange()
 	case stageMode:
 		return a.askMode()
 	case stageVideoQuality:
@@ -172,6 +170,8 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 		return a.askManualAudio()
 	case stageReview:
 		return a.askReview()
+	case stageCover:
+		return a.askCover()
 	case stageDownload:
 		return a.runDownload(ctx)
 	default:
@@ -186,18 +186,18 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 	if browser == "" {
 		browser = "off"
 	}
-	// A URL from the command line is offered as a prefilled answer, and so is
-	// the one already loaded: coming back to this step to fix a typo should
-	// not mean typing the whole link again.
-	prefill := a.initialURL
-	if prefill == "" {
-		prefill = a.url
+	if link := a.initialURL; link != "" {
+		// It came with the command, so there is nothing left to ask.
+		a.initialURL = ""
+		return a.openText(ctx, link, stageLink)
 	}
 
+	// Coming back to this step to fix a typo should not mean typing the whole
+	// link again.
 	typed, err := a.prompt.Text(
 		"Paste a media URL",
 		"One item or a playlist · Browser cookies: "+browser,
-		prefill,
+		a.url,
 	)
 	if errors.Is(err, ErrBack) {
 		a.resetForNextDownload()
@@ -206,15 +206,27 @@ func (a *App) askLink(ctx context.Context) (stage, error) {
 	if err != nil {
 		return stageLink, err
 	}
-	a.initialURL = ""
 
-	value := strings.TrimSpace(typed)
-	if value == "" {
+	if strings.TrimSpace(typed) == "" {
 		a.resetForNextDownload()
 		return stageSource, nil
 	}
+	return a.openText(ctx, typed, stageLink)
+}
 
-	return a.openLink(ctx, value)
+// openText opens the link in what was typed or pasted, or says why it cannot.
+func (a *App) openText(ctx context.Context, text string, back stage) (stage, error) {
+	links := linksIn(text)
+	switch len(links) {
+	case 0:
+		a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
+		return back, nil
+	case 1:
+		a.screen(stageLink)
+		return a.openLink(ctx, links[0])
+	default:
+		return a.openLinks(ctx, links)
+	}
 }
 
 // openLink starts over with a new item.
@@ -231,6 +243,9 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	if err := a.confirmTools(ctx); err != nil {
 		return stageLink, err
 	}
+	// What went wrong with an earlier item says nothing about this one.
+	a.logs = nil
+
 	// The link is on the line right above this one; repeating it here would
 	// only push the title that comes next further down.
 	spinner := a.console.Spinner("Asking yt-dlp what this is")
@@ -248,7 +263,12 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		}
 		info, err = client.Fetch(runCtx, a.url)
 	}) {
-		return stageLink, errQuit
+		// The link was not refused, so it stays for another try.
+		a.carryHint("Stopped. Press Enter to ask again, or paste another link.")
+		if a.capture != nil {
+			return stageCapture, nil
+		}
+		return stageLink, nil
 	}
 
 	if err != nil {
@@ -288,15 +308,12 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 	if previewOnly(info.Formats) {
 		a.carry("Only a preview is available", previewReason)
 	}
-	if a.rangeOffered() {
-		return stageRange, nil
+	if info.Live {
+		a.carry("This is live right now",
+			"It is saved from this moment until it ends. Stopping it earlier leaves an unfinished .part file.")
 	}
 	return stageMode, nil
 }
-
-// rangeOffered reports whether a part of the item can be chosen here. A range
-// given with --section is chosen already, and a playlist has no single timeline.
-func (a *App) rangeOffered() bool { return !a.sectionFixed && !a.info.Playlist }
 
 // showMedia is the heading every later step refers back to.
 func (a *App) showMedia() {
@@ -322,84 +339,168 @@ func (a *App) showMedia() {
 	a.console.Heading(a.info.Title, strings.Join(facts, " · "))
 }
 
-// bestPicture is the tallest picture the site offers, which is what the quality
+// bestPicture is the largest picture the site offers, which is what the quality
 // step is about to be decided against.
 func bestPicture(formats []ytdlp.Format) string {
-	tallest := 0
-	for _, format := range formats {
-		tallest = max(tallest, format.Height)
-	}
-	if tallest == 0 {
+	sizes := ytdlp.PictureSizes(formats)
+	if len(sizes) == 0 {
 		return ""
 	}
-	return "up to " + strconv.Itoa(tallest) + "p"
+	return "up to " + strconv.Itoa(sizes[0]) + "p"
 }
 
-// askMode is the top-level choice: keep the picture, or only the sound.
+// askMode is the top-level choice: the picture, the sound, the words, or the
+// cover. What the item does not have is not offered.
 func (a *App) askMode() (stage, error) {
-	choices := []Choice{
-		{Label: "Video", Detail: "picture and sound, merged into one file"},
-		{Label: "Audio", Detail: "sound only, ready for a music library"},
-		{Label: "Subtitles", Detail: "plain text only, without video or audio"},
-		backChoice,
+	type row struct {
+		choice Choice
+		mode   domain.MediaMode
+	}
+	var rows []row
+	add := func(mode domain.MediaMode, label, detail string) {
+		rows = append(rows, row{Choice{Label: label, Detail: detail}, mode})
 	}
 
-	initial := 0
-	if a.mode == domain.MediaModeAudio || a.info.SoundOnly {
-		initial = 1
+	again, repeatable := a.sameAgain()
+	if repeatable {
+		add("", "Same as last time", again)
 	}
-	if a.info.Playlist && a.info.SoundOnly {
+	streams := a.info.Playlist || len(a.info.Formats) > 0
+	switch {
+	case a.info.Playlist && a.info.SoundOnly:
 		// At most one item was looked at. The others may still differ.
-		choices[0].Detail = "this playlist looks like sound alone"
+		add(domain.MediaModeVideo, "Video", "this playlist looks like sound alone")
+	case streams && !a.info.SoundOnly:
+		add(domain.MediaModeVideo, "Video", "picture and sound in one file")
 	}
-	if a.mode == domain.MediaModeSubtitles {
-		initial = 2
+	if streams {
+		add(domain.MediaModeAudio, "Audio", "sound only, ready for a music library")
 	}
+	if len(a.info.Subtitles) > 0 {
+		add(domain.MediaModeSubtitles, "Subtitles", "the words as text · "+counted(countLanguages(a.info.Subtitles), "language"))
+	}
+	if a.info.Cover.Found {
+		add(domain.MediaModeCover, "Cover", "the picture that comes with it · "+coverSize(a.info.Cover))
+	}
+
+	wanted := a.mode
+	if wanted == "" && !repeatable && a.info.SoundOnly {
+		wanted = domain.MediaModeAudio
+	}
+	choices := make([]Choice, 0, len(rows)+1)
+	initial := 0
+	for index, row := range rows {
+		choices = append(choices, row.choice)
+		if wanted != "" && row.mode == wanted {
+			initial = index
+		}
+	}
+	choices = append(choices, backChoice)
+
 	picked, err := a.prompt.Choose("What do you want out of it?", choices, initial)
 	if err != nil {
 		return stageMode, err
 	}
+	if picked >= len(rows) {
+		if a.capture != nil {
+			return stageCapture, nil
+		}
+		return stageLink, nil
+	}
 
-	subtitlesOnly := len(a.info.Formats) == 0 && !a.info.Playlist
-	switch picked {
-	case 0:
-		if subtitlesOnly {
-			a.carry("No media streams available", "This item only offers subtitles. Choose Subtitles instead.")
-			return stageMode, nil
-		}
-		if a.info.SoundOnly && !a.info.Playlist {
-			a.carry("No picture here", "This item is sound alone. Choose Audio instead.")
-			return stageMode, nil
-		}
-		a.mode = domain.MediaModeVideo
-		a.clearManualSelection()
-		return stageVideoQuality, nil
-	case 1:
-		if subtitlesOnly {
-			a.carry("No media streams available", "This item only offers subtitles. Choose Subtitles instead.")
-			return stageMode, nil
-		}
-		a.mode = domain.MediaModeAudio
-		a.clearManualSelection()
+	a.clearManualSelection()
+	a.repeated = false
+	a.mode = rows[picked].mode
+	switch a.mode {
+	case "":
+		a.mode = a.preferences.LastMode
+		a.container, a.maxHeight = a.preferences.VideoContainer, a.preferences.MaxHeight
+		a.audioFormat = a.preferences.AudioFormat
+		a.repeated = true
+		return stageReview, nil
+	case domain.MediaModeVideo:
+		return a.videoStart(), nil
+	case domain.MediaModeAudio:
 		return stageAudioFormat, nil
-	case 2:
-		if a.info.Playlist {
-			a.carry("Subtitles come one item at a time", "Paste the link of a single item to get its transcript.")
-			return stageMode, nil
-		}
-		if len(a.info.Subtitles) == 0 {
-			a.carry("No subtitles available", "This item has no uploaded or automatic subtitle tracks.")
-			return stageMode, nil
-		}
-		a.mode = domain.MediaModeSubtitles
-		a.clearManualSelection()
+	case domain.MediaModeSubtitles:
 		return stageSubtitleTrack, nil
 	default:
-		if a.rangeOffered() {
-			return stageRange, nil
-		}
-		return a.backFromRange(), nil
+		return stageReview, nil
 	}
+}
+
+// sameAgain describes the choices of the last download, when they make sense for
+// this item too.
+func (a *App) sameAgain() (string, bool) {
+	last := a.preferences
+	switch last.LastMode {
+	case domain.MediaModeVideo:
+		if a.info.SoundOnly || a.combinedOnly() {
+			return "", false
+		}
+		if len(a.info.Formats) > 0 && len(ytdlp.PresetStreams(a.info.Formats, last.VideoContainer, last.MaxHeight)) == 0 {
+			return "", false
+		}
+		if len(a.info.Formats) == 0 && !a.info.Playlist {
+			return "", false
+		}
+		return "Video · " + qualityLabel(last.MaxHeight) + " · " + containerLabel(last.VideoContainer), true
+	case domain.MediaModeAudio:
+		if len(a.info.Formats) == 0 && !a.info.Playlist {
+			return "", false
+		}
+		return "Audio · " + audioFormatLabel(last.AudioFormat), true
+	default:
+		return "", false
+	}
+}
+
+// combinedOnly reports whether everything the item has is one file with picture
+// and sound, which leaves no quality to choose.
+func (a *App) combinedOnly() bool {
+	return len(a.info.Formats) == 1 && a.info.Formats[0].Kind != ytdlp.FormatKindAudio
+}
+
+// ownContainer is the container of an item that is one file already. Packing it
+// into another one would change nothing but the name.
+func (a *App) ownContainer() (domain.VideoContainer, bool) {
+	if !a.combinedOnly() {
+		return "", false
+	}
+	switch container := domain.VideoContainer(a.info.Formats[0].Extension); container {
+	case domain.VideoContainerMP4, domain.VideoContainerWebM, domain.VideoContainerMKV:
+		return container, len(ytdlp.PresetStreams(a.info.Formats, container, 0)) > 0
+	default:
+		return "", false
+	}
+}
+
+// videoStart is the first thing there is to decide about a video.
+func (a *App) videoStart() stage {
+	if !a.combinedOnly() {
+		return stageVideoQuality
+	}
+	a.maxHeight = 0
+	if container, ok := a.ownContainer(); ok {
+		a.container = container
+		return stageReview
+	}
+	return stageVideoContainer
+}
+
+func countLanguages(tracks []ytdlp.SubtitleTrack) int {
+	languages := map[string]bool{}
+	for _, track := range tracks {
+		languages[track.Language] = true
+	}
+	return len(languages)
+}
+
+func coverSize(cover ytdlp.Cover) string {
+	if cover.Width <= 0 || cover.Height <= 0 {
+		return "an image file"
+	}
+	return fmt.Sprintf("%d×%d", cover.Width, cover.Height)
 }
 
 // askSubtitleTrack picks exactly one language and source. Uploaded subtitles
@@ -429,128 +530,133 @@ func (a *App) askSubtitleTrack() (stage, error) {
 	return stageReview, nil
 }
 
-// askRange decides whether this item should be downloaded whole or clipped.
-// CLI-provided ranges never enter this stage: they are an explicit choice that
-// has already been parsed before the interface starts.
-func (a *App) askRange() (stage, error) {
-	duration := ui.FormatDuration(a.info.Duration)
-	choices := []Choice{
-		{Label: "Whole video", Detail: "download all " + duration},
-		{Label: "Choose a range", Detail: "set start → set end → confirm your clip"},
-		backChoice,
-	}
+// rangeOffered reports whether a part of the item can be chosen here. A range
+// given with --section is chosen already, a playlist has no single timeline, and
+// one that is not known has nothing to check a time against.
+func (a *App) rangeOffered() bool {
+	return !a.sectionFixed && !a.info.Playlist && !a.info.Live &&
+		a.mode != domain.MediaModeCover && knownDuration(a.info.Duration)
+}
 
-	picked, err := a.prompt.Choose("Time range", choices, 0)
+func knownDuration(seconds float64) bool {
+	return seconds > 0 && !math.IsNaN(seconds) && !math.IsInf(seconds, 0)
+}
+
+// changeRange opens the times for editing, starting from the part chosen already
+// or from the moment the link points at.
+func (a *App) changeRange() stage {
+	if a.options.Section != nil {
+		a.rangeDraft = *a.options.Section
+		return stageRange
+	}
+	a.rangeDraft = domain.TimeRange{}
+	if a.info.StartTime < a.info.Duration {
+		a.rangeDraft.Start = int64(a.info.StartTime)
+	}
+	return stageRangeStart
+}
+
+// askRange is what can be done with a part that was chosen before.
+func (a *App) askRange() (stage, error) {
+	picked, err := a.prompt.Choose("Time range", []Choice{
+		{Label: "Change the times", Detail: partLabel(*a.options.Section) + " now"},
+		{Label: "Save all of it", Detail: ui.FormatDuration(a.info.Duration)},
+		backChoice,
+	}, 0)
 	if err != nil {
 		return stageRange, err
 	}
-
 	switch picked {
 	case 0:
-		a.options.Section = nil
-		return a.finishRange(), nil
-	case 1:
-		a.rangeDraft = domain.TimeRange{}
-		if a.options.Section != nil {
-			a.rangeDraft = *a.options.Section
-		}
 		return stageRangeStart, nil
-	default:
-		return a.backFromRange(), nil
+	case 1:
+		a.options.Section = nil
 	}
+	return stageReview, nil
+}
+
+func partLabel(section domain.TimeRange) string {
+	return ui.FormatDuration(float64(section.Start)) + " – " + ui.FormatDuration(float64(section.End))
 }
 
 func (a *App) askRangeStart() (stage, error) {
-	a.console.Accent("1 / 3  ·  Where should the clip start?")
 	initial := ""
 	if a.rangeDraft.Start > 0 {
 		initial = ui.FormatDuration(float64(a.rangeDraft.Start))
 	}
 	typed, err := a.prompt.Text(
 		"Start at",
-		"Seconds: 90 · Timecode: 1:30 or 0:01:30 · Beginning: 0",
+		"90 or 1:30 · both ends at once: 1:30-2:00 · blank is the beginning",
 		initial,
 	)
 	if errors.Is(err, ErrBack) {
-		return stageRange, nil
+		return stageReview, nil
 	}
 	if err != nil {
 		return stageRangeStart, err
 	}
-	start, parseErr := domain.ParseTimecode(typed)
-	if parseErr != nil {
-		return a.rangeError(parseErr, stageRangeStart), nil
+
+	if strings.Contains(typed, "-") {
+		section, parseErr := domain.ParseTimeRange(typed)
+		if parseErr == nil {
+			parseErr = section.ValidateDuration(a.info.Duration)
+		}
+		if parseErr != nil {
+			return a.rangeError(parseErr, stageRangeStart), nil
+		}
+		a.options.Section = &section
+		return stageReview, nil
 	}
-	if a.info.Duration <= 0 || math.IsNaN(a.info.Duration) || math.IsInf(a.info.Duration, 0) {
-		return a.rangeError(fmt.Errorf("video duration is unavailable; choose Whole video instead"), stageRange), nil
+
+	var start int64
+	if strings.TrimSpace(typed) != "" {
+		var parseErr error
+		if start, parseErr = domain.ParseTimecode(typed); parseErr != nil {
+			return a.rangeError(parseErr, stageRangeStart), nil
+		}
 	}
 	if float64(start) >= a.info.Duration {
-		return a.rangeError(fmt.Errorf("start must be before the video ends at %s", ui.FormatDuration(a.info.Duration)), stageRangeStart), nil
+		return a.rangeError(fmt.Errorf("it has to start before %s, where the item ends", ui.FormatDuration(a.info.Duration)), stageRangeStart), nil
 	}
 	a.rangeDraft.Start = start
 	return stageRangeEnd, nil
 }
 
 func (a *App) askRangeEnd() (stage, error) {
-	a.console.Accent("2 / 3  ·  Where should the clip end?")
-	a.console.Text("Starts at " + ui.FormatDuration(float64(a.rangeDraft.Start)) + " · video ends at " + ui.FormatDuration(a.info.Duration))
 	initial := ""
 	if a.rangeDraft.End > a.rangeDraft.Start {
 		initial = ui.FormatDuration(float64(a.rangeDraft.End))
 	}
-	typed, err := a.prompt.Text("End at", "Use a position in the video, not a duration: 120 or 2:00.", initial)
+	typed, err := a.prompt.Text("End at",
+		"Starts at "+ui.FormatDuration(float64(a.rangeDraft.Start))+
+			" · a position, not a length · blank is the end, "+ui.FormatDuration(a.info.Duration),
+		initial)
 	if errors.Is(err, ErrBack) {
 		return stageRangeStart, nil
 	}
 	if err != nil {
 		return stageRangeEnd, err
 	}
-	end, parseErr := domain.ParseTimecode(typed)
-	if parseErr != nil {
-		return a.rangeError(parseErr, stageRangeEnd), nil
-	}
-	draft := domain.TimeRange{Start: a.rangeDraft.Start, End: end}
-	if err := draft.ValidateDuration(a.info.Duration); err != nil {
-		return a.rangeError(err, stageRangeEnd), nil
-	}
-	a.rangeDraft = draft
-	return stageRangeConfirm, nil
-}
 
-func (a *App) confirmRange() (stage, error) {
-	a.console.Accent("3 / 3  ·  Check your clip")
-	a.console.PanelFields("Your clip", []ui.Field{
-		{Label: "From", Value: ui.FormatDuration(float64(a.rangeDraft.Start))},
-		{Label: "To", Value: ui.FormatDuration(float64(a.rangeDraft.End))},
-		{Label: "Clip length", Value: ui.FormatDuration(float64(a.rangeDraft.End - a.rangeDraft.Start))},
-	})
-	picked, err := a.prompt.Choose("Confirm this clip?", []Choice{
-		{Label: "Use this clip", Detail: "continue with these start and end times"},
-		{Label: "Change start", Detail: "choose a different beginning"},
-		{Label: "Change end", Detail: "choose a different ending"},
-		{Label: "Cancel changes", Detail: "keep the previous selection"},
-	}, 0)
-	if errors.Is(err, ErrBack) {
-		picked, err = 3, nil
-	}
-	if err != nil {
-		return stageRangeConfirm, err
-	}
-	switch picked {
-	case 0:
-		section := a.rangeDraft
-		a.options.Section = &section
-		return a.finishRange(), nil
-	case 1:
-		return stageRangeStart, nil
-	case 2:
-		return stageRangeEnd, nil
-	default:
-		if a.rangeReturn == stageReview {
-			return a.backFromRange(), nil
+	draft := domain.TimeRange{Start: a.rangeDraft.Start}
+	if strings.TrimSpace(typed) == "" {
+		// Past the last whole second, so that the rest of it is not cut off.
+		draft.End = int64(math.Ceil(a.info.Duration))
+		if draft.Start == 0 {
+			a.options.Section = nil
+			return stageReview, nil
 		}
-		return stageRange, nil
+	} else {
+		var parseErr error
+		if draft.End, parseErr = domain.ParseTimecode(typed); parseErr == nil {
+			parseErr = draft.ValidateDuration(a.info.Duration)
+		}
+		if parseErr != nil {
+			return a.rangeError(parseErr, stageRangeEnd), nil
+		}
 	}
+	a.options.Section = &draft
+	return stageReview, nil
 }
 
 func (a *App) rangeError(err error, retry stage) stage {
@@ -558,64 +664,70 @@ func (a *App) rangeError(err error, retry stage) stage {
 	return retry
 }
 
-func (a *App) finishRange() stage {
-	next := a.rangeReturn
-	a.rangeReturn = stageMode
-	return next
-}
-
-func (a *App) backFromRange() stage {
-	next := a.rangeReturn
-	a.rangeReturn = stageMode
-	if next == stageReview {
-		return stageReview
-	}
-	if a.capture != nil {
-		return stageCapture
-	}
-	return stageLink
-}
-
-// askVideoQuality offers the presets, plus the exact stream table.
+// askVideoQuality offers the sizes the item comes in, plus the exact stream
+// table. A playlist gets the usual sizes, because its items have not been opened.
 func (a *App) askVideoQuality() (stage, error) {
-	presets := domain.VideoPresets()
-	if a.info.Playlist {
-		// A stream belongs to one item. The next one has others.
-		presets = slices.DeleteFunc(presets, func(preset domain.VideoPreset) bool { return preset.Manual })
+	var (
+		choices []Choice
+		limits  []int
+	)
+	initial, wanted := 0, a.maxHeight
+	add := func(limit int, label, detail string) {
+		// The largest size that is not above the one chosen before.
+		if limit > 0 && limit <= wanted {
+			initial, wanted = len(choices), 0
+		}
+		choices, limits = append(choices, Choice{Label: label, Detail: detail}), append(limits, limit)
 	}
-	choices := make([]Choice, 0, len(presets)+1)
-	for _, preset := range presets {
-		choices = append(choices, Choice{Label: preset.Label, Detail: qualityDetail(preset)})
+
+	manual := -1
+	if a.info.Playlist {
+		for _, preset := range domain.VideoPresets() {
+			switch {
+			case preset.Manual:
+				// A stream belongs to one item. The next one has others.
+			case preset.MaxHeight == 0:
+				add(0, preset.Label, "the best each item has")
+			default:
+				add(preset.MaxHeight, preset.Label, "or the smallest an item has")
+			}
+		}
+	} else {
+		add(0, qualityLabel(0), a.qualityDetail(0))
+		sizes := ytdlp.PictureSizes(a.info.Formats)
+		if len(sizes) > 0 && sizes[0] <= wanted {
+			wanted = 0
+		}
+		for _, lines := range sizes[min(1, len(sizes)):] {
+			add(lines, strconv.Itoa(lines)+"p", a.qualityDetail(lines))
+		}
+		manual = len(choices)
+		choices = append(choices, Choice{Label: "Exact streams", Detail: "pick them from the full table"})
 	}
 	choices = append(choices, backChoice)
 
-	picked, err := a.prompt.Choose("Video quality", choices, 0)
+	picked, err := a.prompt.Choose("Video quality", choices, initial)
 	if err != nil {
 		return stageVideoQuality, err
 	}
-	if picked == len(choices)-1 {
+	switch {
+	case picked == manual:
+		return stageManualVideo, nil
+	case picked >= len(limits):
 		return stageMode, nil
 	}
-
-	preset := presets[picked]
-	if preset.Manual {
-		return stageManualVideo, nil
-	}
-
-	a.maxHeight = preset.MaxHeight
+	a.maxHeight = limits[picked]
 	a.clearManualSelection()
 	return stageVideoContainer, nil
 }
 
-func qualityDetail(preset domain.VideoPreset) string {
-	switch {
-	case preset.Manual:
-		return "pick exact streams from the table"
-	case preset.MaxHeight == 0:
-		return "whatever the site offers"
-	default:
-		return "never taller than this"
+// qualityDetail is what the item offers at a size, before a container narrows it.
+func (a *App) qualityDetail(lines int) string {
+	streams := ytdlp.PresetStreams(a.info.Formats, domain.VideoContainerMKV, lines)
+	if summary := streamSummary(streams, a.options.Section == nil); summary != "" {
+		return summary
 	}
+	return "whatever the site offers"
 }
 
 // containerChoice is a container caxxxd can remux into.
@@ -732,10 +844,19 @@ func (a *App) askContainer() (stage, error) {
 		return stageVideoContainer, err
 	}
 	if picked == len(choices)-1 {
+		if a.combinedOnly() {
+			return stageMode, nil
+		}
 		return stageVideoQuality, nil
 	}
 
-	a.container = containerChoices[picked].container
+	chosen := containerChoices[picked]
+	if len(a.info.Formats) > 0 && len(ytdlp.PresetStreams(a.info.Formats, chosen.container, a.maxHeight)) == 0 {
+		a.carry(chosen.label+" is not available for this item",
+			"Nothing the site offers can go into such a file as it is, and caxxxd does not re-encode video.")
+		return stageVideoContainer, nil
+	}
+	a.container = chosen.container
 	return stageReview, nil
 }
 
@@ -748,26 +869,60 @@ func audioPresetIndex(format domain.AudioFormat) int {
 	return 0
 }
 
-// audioPresetDetails explains each audio choice in one honest line.
+// audioPresetDetails explains each audio choice in one line, for when the sound
+// this very item has is not known.
 var audioPresetDetails = map[string]string{
-	"source": "avoids unnecessary re-encoding",
-	"opus":   "efficient and high quality",
-	"m4a":    "strong Apple compatibility",
-	"mp3":    "widest compatibility, re-encoded",
-	"flac":   "lossless container, but the source is already lossy",
-	"wav":    "uncompressed output, but the source is already lossy",
-	"manual": "pick an exact audio stream yourself",
+	"source": "as the site has it, nothing is re-encoded",
+	"opus":   "small and good, for most players",
+	"m4a":    "AAC, for Apple devices",
+	"mp3":    "plays anywhere, usually re-encoded",
+	"flac":   "lossless, but the source rarely is",
+	"wav":    "uncompressed and large, but the source rarely is",
+	"manual": "pick one from the full table",
+}
+
+// audioDetail says what a choice would do to the sound this item has.
+func (a *App) audioDetail(preset domain.AudioPreset) string {
+	stream, ok := ytdlp.PresetSound(a.info.Formats, preset.Format)
+	source := codecName(stream.AudioCodec)
+	if preset.Manual || !ok || source == "" {
+		return audioPresetDetails[preset.ID]
+	}
+	conversion := ytdlp.ConversionOf(stream, preset.Format)
+	if conversion == ytdlp.ConversionNone {
+		detail := soundSummary(stream, a.options.Section == nil)
+		if preset.Format != domain.AudioFormatSource {
+			detail += " · copied as it is"
+		}
+		return detail
+	}
+	return conversionNote(source, conversion)
+}
+
+// conversionNote says what making another format out of the source costs.
+func conversionNote(source string, conversion ytdlp.Conversion) string {
+	switch conversion {
+	case ytdlp.ConversionLossy:
+		return "re-encoded from " + source + ", loses a little"
+	case ytdlp.ConversionLossless:
+		return "from " + source + ", nothing is lost"
+	case ytdlp.ConversionPadded:
+		return "from " + source + ", larger and no better"
+	default:
+		return ""
+	}
 }
 
 // askAudioFormat picks what the sound is written as.
 func (a *App) askAudioFormat() (stage, error) {
 	presets := domain.AudioPresets()
-	if a.info.Playlist {
+	if a.info.Playlist || len(a.audioStreams()) < 2 {
+		// One stream is no choice, and the items of a playlist have their own.
 		presets = slices.DeleteFunc(presets, func(preset domain.AudioPreset) bool { return preset.Manual })
 	}
 	choices := make([]Choice, 0, len(presets)+1)
 	for _, preset := range presets {
-		choices = append(choices, Choice{Label: preset.Label, Detail: audioPresetDetails[preset.ID]})
+		choices = append(choices, Choice{Label: preset.Label, Detail: a.audioDetail(preset)})
 	}
 	choices = append(choices, backChoice)
 
@@ -781,15 +936,12 @@ func (a *App) askAudioFormat() (stage, error) {
 
 	preset := presets[picked]
 	if preset.Manual {
-		if len(a.audioStreams()) == 0 {
-			a.carry("No separate audio streams", "This item only offers sound merged with picture.")
-			return stageAudioFormat, nil
-		}
 		return stageManualAudio, nil
 	}
 
-	if preset.ShowLossySourceWarning {
-		accepted, err := a.confirmLossyConversion(preset.Format)
+	if stream, ok := ytdlp.PresetSound(a.info.Formats, preset.Format); preset.ShowLossySourceWarning &&
+		(!ok || ytdlp.ConversionOf(stream, preset.Format) == ytdlp.ConversionPadded) {
+		accepted, err := a.confirmLossyConversion(preset.Format, ok)
 		if err != nil {
 			return stageAudioFormat, err
 		}
@@ -805,17 +957,18 @@ func (a *App) askAudioFormat() (stage, error) {
 
 // confirmLossyConversion says plainly that the conversion cannot help, then
 // lets the user have it anyway.
-func (a *App) confirmLossyConversion(format domain.AudioFormat) (bool, error) {
+func (a *App) confirmLossyConversion(format domain.AudioFormat, known bool) (bool, error) {
 	name := strings.ToUpper(string(format))
+	reason := "The source is lossy already, and what it left out is gone."
+	if !known {
+		reason = "Most sites serve lossy sound, and what it left out is gone."
+	}
 	a.console.Notice("Converting to "+name+" cannot recover quality",
-		"The source audio is already lossy. Converting it to "+name+" makes a much larger",
-		"file without bringing back any of the detail the site threw away.",
-		"",
-		a.console.Theme().Slate.Sprint("\"Best source audio\" is the highest fidelity actually available."),
+		reason+" "+name+" makes a much larger file that sounds the same.",
 	)
 
 	picked, err := a.prompt.Choose("Continue with "+name+"?", []Choice{
-		{Label: "Yes, use " + name, Detail: "I know what it costs"},
+		{Label: "Yes, use " + name, Detail: "a larger file is fine"},
 		{Label: "No, choose another format", Detail: "go back to the list"},
 	}, 1)
 	if errors.Is(err, ErrBack) {
@@ -910,118 +1063,181 @@ func (a *App) audioStreams() []ytdlp.Format {
 func (a *App) askReview() (stage, error) {
 	a.console.PanelFields("Ready to download", a.reviewFields())
 
-	choices := []Choice{
-		{Label: "Download", Detail: "save the file with these settings"},
-		{Label: "Add to queue", Detail: "save this selection for a later download"},
-		{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home), Apart: true},
+	type row struct {
+		choice Choice
+		act    func() (stage, error)
 	}
+	goTo := func(next stage) func() (stage, error) {
+		return func() (stage, error) { return next, nil }
+	}
+	download := "save the file with these settings"
 	if a.info.Playlist {
-		choices[0].Detail = "save every item with these settings"
+		download = "save every item with these settings"
 	}
-	const queueIndex, folderIndex = 1, 2
-	changeRange := -1
+	rows := []row{
+		{Choice{Label: "Download", Detail: download}, goTo(stageDownload)},
+		{Choice{Label: "Add to queue", Detail: "save this selection for a later download"}, a.enqueueCurrent},
+	}
 	if a.rangeOffered() {
-		changeRange = len(choices)
-		choices = append(choices, Choice{Label: "Change time range", Detail: "choose a different part of the video"})
+		choice := Choice{Label: "Save only a part", Detail: "choose where it starts and ends"}
+		if a.options.Section != nil {
+			choice = Choice{Label: "Change the part", Detail: partLabel(*a.options.Section) + " now"}
+		}
+		rows = append(rows, row{choice, func() (stage, error) { return a.changeRange(), nil }})
 	}
-	backIndex := len(choices)
-	choices = append(choices, backChoice)
-	quitIndex := len(choices)
-	choices = append(choices, quitChoice)
+	if a.mode == domain.MediaModeAudio && (a.info.Playlist || a.info.Cover.Found) {
+		rows = append(rows, row{Choice{Label: "Cover", Detail: coverLabel(a.cover, a.audioFormat)}, goTo(stageCover)})
+	}
+	rows = append(rows,
+		row{Choice{Label: "Change download folder", Detail: collapseHome(a.outputDir, a.options.Home)},
+			func() (stage, error) { return stageReview, a.askDestination() }},
+		row{backChoice, func() (stage, error) { return a.reviewReturn(), nil }},
+		row{quitChoice, func() (stage, error) { return stageReview, errQuit }},
+	)
+	rows[2].choice.Apart = true
 
+	choices := make([]Choice, 0, len(rows))
+	for _, row := range rows {
+		choices = append(choices, row.choice)
+	}
 	picked, err := a.prompt.Choose("Start?", choices, 0)
 	if err != nil {
 		return stageReview, err
 	}
+	if picked < 0 || picked >= len(rows) {
+		return stageReview, errNoSuchChoice
+	}
+	return rows[picked].act()
+}
 
-	switch picked {
-	case 0:
-		return stageDownload, nil
-	case folderIndex:
-		if err := a.askDestination(); err != nil {
-			return stageReview, err
-		}
-		return stageReview, nil
-	case changeRange:
-		a.rangeReturn = stageReview
-		return stageRange, nil
-	case queueIndex:
-		return a.enqueueCurrent()
-	case backIndex:
-		return a.reviewReturn(), nil
-	case quitIndex:
-		return stageReview, errQuit
+// askCover decides what happens to the picture that comes with the sound.
+func (a *App) askCover() (stage, error) {
+	uses := []domain.CoverUse{domain.CoverInside, domain.CoverBoth, domain.CoverNone}
+	choices := []Choice{
+		{Label: "Inside the file", Detail: "players and music libraries show it"},
+		{Label: "Inside and as an image", Detail: "one cover.jpg when a whole album shares it"},
+		{Label: "No cover", Detail: "sound and tags only"},
+		backChoice,
+	}
+	if a.audioFormat == domain.AudioFormatWAV {
+		choices[0].Detail = "WAV cannot hold one"
+		choices[1] = Choice{Label: "As an image", Detail: "next to the file"}
+	}
+	picked, err := a.prompt.Choose("Cover", choices, max(0, slices.Index(uses, a.cover)))
+	if err != nil {
+		return stageCover, err
+	}
+	if picked < len(uses) {
+		a.cover = uses[picked]
+	}
+	return stageReview, nil
+}
+
+func coverLabel(use domain.CoverUse, format domain.AudioFormat) string {
+	switch {
+	case use == domain.CoverNone, use == domain.CoverInside && format == domain.AudioFormatWAV:
+		return "none"
+	case use == domain.CoverInside:
+		return "inside the file"
+	case format == domain.AudioFormatWAV:
+		return "as an image"
 	default:
-		return stageReview, errQuit
+		return "inside the file and as an image"
 	}
 }
 
 // reviewFields is the plan, in the order someone checking it would read it.
 func (a *App) reviewFields() []ui.Field {
 	fields := []ui.Field{{Label: "Title", Value: a.info.Title}}
-	if a.info.Playlist {
-		fields = append(fields, ui.Field{Label: "Playlist", Value: itemsLabel(a.info) + " · saved in a folder of its own"})
+	add := func(label, value string) {
+		if value != "" {
+			fields = append(fields, ui.Field{Label: label, Value: value})
+		}
 	}
-	if a.options.Section != nil {
-		fields = append(fields, ui.Field{Label: "Time range", Value: a.options.Section.String()})
+	if a.info.Playlist {
+		add("Playlist", itemsLabel(a.info)+" · saved in a folder of its own")
 	}
 
-	if a.mode == domain.MediaModeVideo {
-		fields = append(fields, ui.Field{Label: "Mode", Value: "Video"})
-		switch {
-		case a.manual.muxedID != "":
-			fields = append(fields, ui.Field{Label: "Stream", Value: a.manual.muxedID})
-		case a.manual.videoID != "":
-			fields = append(fields, ui.Field{Label: "Streams", Value: a.manual.videoID + " + " + a.manual.audioID})
-		default:
-			streams := ytdlp.PresetStreams(a.info.Formats, a.container, a.maxHeight)
+	whole := a.options.Section == nil
+	switch a.mode {
+	case domain.MediaModeVideo:
+		streams := a.manualStreams()
+		if len(streams) == 0 {
+			streams = ytdlp.PresetStreams(a.info.Formats, a.container, a.maxHeight)
 			container := containerLabel(a.container)
 			if note := quickTimeNote(a.container, streams); note != "" {
 				container += " · " + note
 			}
-			fields = append(fields,
-				ui.Field{Label: "Quality", Value: qualityLabel(a.maxHeight)},
-				ui.Field{Label: "Container", Value: container},
-			)
-			if summary := streamSummary(streams, a.options.Section == nil); summary != "" {
-				fields = append(fields, ui.Field{Label: "Streams", Value: summary})
+			add("Save", "Video · "+qualityLabel(a.maxHeight))
+			add("Container", container)
+		} else {
+			add("Save", "Video · stream "+a.manual.label())
+		}
+		add("Streams", streamSummary(streams, whole))
+	case domain.MediaModeAudio:
+		stream, known := ytdlp.PresetSound(a.info.Formats, a.audioFormat)
+		if a.manual.audioID != "" {
+			add("Save", "Audio · stream "+a.manual.label())
+			stream, known = a.manualStreams()[0], true
+		} else {
+			add("Save", "Audio · "+audioFormatLabel(a.audioFormat))
+		}
+		if known {
+			add("Source", soundSummary(stream, whole))
+			if note := conversionNote(codecName(stream.AudioCodec), ytdlp.ConversionOf(stream, a.audioFormat)); note != "" {
+				add("Sound", note)
 			}
 		}
-	} else if a.mode == domain.MediaModeAudio {
-		fields = append(fields, ui.Field{Label: "Mode", Value: "Audio"})
-		if a.manual.audioID != "" {
-			fields = append(fields, ui.Field{Label: "Stream", Value: a.manual.audioID})
+		if a.info.Playlist || a.info.Cover.Found {
+			cover := coverLabel(a.cover, a.audioFormat)
+			if a.info.Cover.Width > 0 && cover != "none" {
+				cover += " · " + coverSize(a.info.Cover)
+			}
+			add("Cover", cover)
 		}
-		fields = append(fields, ui.Field{Label: "Format", Value: audioFormatLabel(a.audioFormat)})
-	} else {
-		source := "Uploaded"
-		if a.subtitle.Automatic {
-			source = "Automatic"
-		}
-		fields = append(fields,
-			ui.Field{Label: "Mode", Value: "Subtitles"},
-			ui.Field{Label: "Language", Value: a.subtitle.Name + " (" + a.subtitle.Language + ")"},
-			ui.Field{Label: "Source", Value: source},
-			ui.Field{Label: "Format", Value: "Plain text (UTF-8)"},
-		)
+	case domain.MediaModeSubtitles:
+		add("Save", "Subtitles · plain text")
+		add("Language", subtitleLabel(a.subtitle)+" · "+a.subtitle.Language)
+	case domain.MediaModeCover:
+		add("Save", "Cover · "+coverSize(a.info.Cover))
 	}
 
-	return append(fields, ui.Field{Label: "Destination", Value: collapseHome(a.outputDir, a.options.Home)})
+	if a.options.Section != nil {
+		add("Part", partLabel(*a.options.Section)+" · "+
+			ui.FormatDuration(float64(a.options.Section.End-a.options.Section.Start))+" long")
+	}
+	add("Destination", collapseHome(a.outputDir, a.options.Home))
+	return fields
+}
+
+// manualStreams are the streams picked by hand.
+func (a *App) manualStreams() []ytdlp.Format {
+	var streams []ytdlp.Format
+	for _, id := range []string{a.manual.muxedID, a.manual.videoID, a.manual.audioID} {
+		index := slices.IndexFunc(a.info.Formats, func(format ytdlp.Format) bool { return format.ID == id })
+		if id != "" && index >= 0 {
+			streams = append(streams, a.info.Formats[index])
+		}
+	}
+	return streams
 }
 
 // reviewReturn is the last stage that actually changed the selection.
 func (a *App) reviewReturn() stage {
-	if a.mode == domain.MediaModeSubtitles {
+	switch {
+	case a.repeated || a.mode == domain.MediaModeCover:
+		return stageMode
+	case a.mode == domain.MediaModeSubtitles:
 		return stageSubtitleTrack
-	}
-	if a.mode == domain.MediaModeAudio {
-		if a.manual.audioID != "" {
-			return stageManualAudio
-		}
+	case a.mode == domain.MediaModeAudio && a.manual.audioID != "":
+		return stageManualAudio
+	case a.mode == domain.MediaModeAudio:
 		return stageAudioFormat
-	}
-	if a.manual.chosen() {
+	case a.manual.chosen():
 		return stageManualVideo
+	}
+	if _, own := a.ownContainer(); own {
+		return stageMode
 	}
 	return stageVideoContainer
 }
@@ -1035,7 +1251,7 @@ func qualityLabel(maxHeight int) string {
 
 func audioFormatLabel(format domain.AudioFormat) string {
 	if format == domain.AudioFormatSource || format == "" {
-		return "Best source audio"
+		return "Original audio"
 	}
 	return strings.ToUpper(string(format))
 }
