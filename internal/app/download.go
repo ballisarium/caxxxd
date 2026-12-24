@@ -136,6 +136,14 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	if closeErr := space.close(result == outcomeDone); closeErr != nil {
 		a.carry("A temporary file was left behind", closeErr.Error())
 	}
+	for _, path := range space.renamed {
+		note := "The file that had this name before is now " + shown(filepath.Base(path))
+		if result == outcomeDone {
+			a.noteOnce(note)
+		} else {
+			a.carryHint(note)
+		}
+	}
 	if ctx.Err() != nil {
 		// The whole program is going down, not just this download.
 		return stageReview, ctx.Err()
@@ -283,6 +291,8 @@ type workspace struct {
 	// archive lists the items yt-dlp must not load again.
 	archive string
 	aside   []asideFile
+	// renamed are the new names of files whose old one is taken now.
+	renamed []string
 }
 
 // asideFile is a file that is out of the way for as long as yt-dlp runs.
@@ -405,8 +415,10 @@ func (w *workspace) close(delivered bool) error {
 		if file.until != alwaysBack && fileDelivered(file.path) || file.until == unlessDone && delivered {
 			errs = append(errs, os.Remove(file.kept))
 		} else {
-			_, err := moveWithoutReplacing(file.kept, file.path)
-			errs = append(errs, err)
+			path, err := moveWithoutReplacing(file.kept, file.path)
+			if errs = append(errs, err); err == nil && path != file.path {
+				w.renamed = append(w.renamed, path)
+			}
 		}
 	}
 	return errors.Join(errs...)

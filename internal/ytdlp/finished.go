@@ -329,12 +329,13 @@ func ComparedFile(request DownloadRequest, announced string) (path string, other
 	if container, err := containerName(request.Container); err == nil {
 		result = stem(announced) + "." + container
 	}
-	switch {
-	case there(result) && (empty(result) || result != announced && endsBefore(result, announced, false)):
+	if there(result) {
+		if !empty(result) && (result == announced || !endsBefore(result, announced, false)) {
+			return result, others
+		}
 		others.Half = []string{result}
-	case there(result):
-		return result, others
-	case result != announced && there(announced) && !IsSource(announced):
+	}
+	if result != announced && there(announced) && !IsSource(announced) {
 		others.Sources = []string{announced}
 	}
 	return "", others
@@ -394,10 +395,10 @@ func finished(request DownloadRequest, folder string, entries []os.DirEntry, id 
 			}
 			continue
 		}
-		results[stem(path)] = true
 		if file.Size() == 0 || request.halfMade(path, entries, extensions) {
 			found.Half = append(found.Half, path)
 		} else {
+			results[stem(path)] = true
 			matches = append(matches, match{path, file})
 		}
 	}

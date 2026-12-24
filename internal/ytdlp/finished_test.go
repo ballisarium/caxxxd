@@ -1,6 +1,7 @@
 package ytdlp_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,6 +137,13 @@ func TestAHalfMadeFileIsNotTakenForTheResult(t *testing.T) {
 	if found := ytdlp.FindPretenders(request, nil); !slices.Equal(found.Half, []string{result}) {
 		t.Fatalf("found %+v, want the empty one, which yt-dlp takes for whole", found)
 	}
+	copied := sound(".m4a", "6")
+	if found := ytdlp.FindPretenders(request, nil); !slices.Equal(found.Half, []string{result}) || !slices.Equal(found.Sources, []string{copied}) {
+		t.Fatalf("found %+v, want the empty one and the file of the owner next to it", found)
+	}
+	if err := os.Remove(copied); err != nil {
+		t.Fatal(err)
+	}
 	// A whole one can have a copy next to it that its owner has made.
 	sound(".mp3", "6")
 	if path, ok := ytdlp.FinishedFile(request); !ok || path != result {
@@ -196,6 +204,12 @@ func TestAStreamOnItsWayIntoAnotherContainerIsNoResult(t *testing.T) {
 		t.Fatalf("found %q and %+v, want yt-dlp to go on from its own file", path, others)
 	}
 	film := strings.TrimSuffix(stream, ".mp4") + ".mkv"
+	if err := errors.Join(os.Remove(stream), os.WriteFile(stream, []byte("media"), 0o600), os.WriteFile(film, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if path, others := ytdlp.ComparedFile(request, stream); path != "" || !slices.Equal(others.Half, []string{film}) || !slices.Equal(others.Sources, []string{stream}) {
+		t.Fatalf("found %q and %+v, want the empty film and the file of the owner next to it", path, others)
+	}
 	if err := os.WriteFile(film, []byte("media"), 0o600); err != nil {
 		t.Fatal(err)
 	}
