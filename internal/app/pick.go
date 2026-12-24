@@ -96,7 +96,7 @@ func (a *App) askItems() (stage, error) {
 	}
 	picked, err := a.prompt.Choose("Which items?", []Choice{
 		{Label: "All of them", Detail: counted(a.info.Items, "item")},
-		{Label: "By number", Detail: "for example 1-50 or 3, 7, 12-20"},
+		{Label: "By number", Detail: "for example " + numbersExample(a.info.Items)},
 		{Label: "Pick from a list", Detail: "mark the ones you want"},
 		backChoice,
 	}, initial)
@@ -118,7 +118,7 @@ func (a *App) askItems() (stage, error) {
 
 func (a *App) askItemNumbers() (stage, error) {
 	last := a.info.Entries[len(a.info.Entries)-1].Position
-	typed, err := a.ask("Which items?", fmt.Sprintf("Numbers from 1 to %d, for example 1-3, 7", last), ytdlp.ItemRanges(a.items))
+	typed, err := a.ask("Which items?", fmt.Sprintf("Numbers from 1 to %d, for example %s", last, numbersExample(last)), ytdlp.ItemRanges(a.items))
 	if errors.Is(err, ErrBack) {
 		return stageItems, nil
 	}
@@ -143,6 +143,18 @@ func (a *App) askItemNumbers() (stage, error) {
 		a.items = nil
 	}
 	return stageReview, nil
+}
+
+// numbersExample shows how numbers are written, with some that are there.
+func numbersExample(last int) string {
+	switch {
+	case last < 4:
+		return "1-2"
+	case last < 8:
+		return "1-2, 4"
+	default:
+		return "1-3, 7"
+	}
 }
 
 // dash is the sign of a range, as a keyboard or copied text may have it.

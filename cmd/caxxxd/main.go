@@ -85,13 +85,21 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 	sectionValue := flags.String("section", "", "download only a time range")
 	flags.BoolVar(&cookies, "cookies", false, "configure local browser cookies")
 
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
-			return "", nil, false, true, nil
+	// Flags are taken from any place, also from behind a link.
+	var links []string
+	for rest := args; ; rest = flags.Args()[1:] {
+		if err := flags.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprint(stdout, usage)
+				return "", nil, false, true, nil
+			}
+			fmt.Fprint(stderr, "\n"+usage)
+			return "", nil, false, true, err
 		}
-		fmt.Fprint(stderr, "\n"+usage)
-		return "", nil, false, true, err
+		if flags.NArg() == 0 {
+			break
+		}
+		links = append(links, flags.Arg(0))
 	}
 
 	if *showVersion {
@@ -109,7 +117,17 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 		section = &parsed
 	}
 
-	return strings.Join(flags.Args(), " "), section, cookies, false, nil
+	// One that is wrong can be corrected in the link field. Among others it would be
+	// left out without a word.
+	for _, link := range links {
+		if len(links) > 1 && !app.HasLink(link) {
+			err = fmt.Errorf("%q is not a link", link)
+			fmt.Fprintf(stderr, "caxxxd: %v\n\n%s", err, usage)
+			return "", nil, false, true, err
+		}
+	}
+
+	return strings.Join(links, " "), section, cookies, false, nil
 }
 
 // signalError says that caxxxd was told to end, as a closed window does.

@@ -3,6 +3,8 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,4 +75,35 @@ func TestALinkThatDoesNotOpenIsNotTheEndOfTheOthers(t *testing.T) {
 
 	session.requireScripted()
 	session.requireDrawn("Download complete")
+}
+
+func TestALanguageALinkDoesNotHaveIsNamed(t *testing.T) {
+	const item = `{"id":"%s","title":"%s","duration":42,"formats":[{"format_id":"1","vcodec":"none","acodec":"opus"}],
+		"subtitles":{"en":[{"ext":"vtt","url":"https://a.test/en.vtt"}]%s}}`
+	downloader := newFakeDownloader()
+	s := newSession(t, script(
+		text("https://a.test/1 https://a.test/2"), pick("Subtitles"), pick("English · uploaded"),
+		pick("Several languages"), pick("  German"), pick("Done"), pick("Download"), pick("Quit"),
+	), func(o *app.Options) {
+		o.Client.Runner = linkRunner{
+			"https://a.test/1": fmt.Sprintf(item, "1", "One", `,"de":[{"ext":"vtt","url":"https://a.test/de.vtt"}]`),
+			"https://a.test/2": fmt.Sprintf(item, "2", "Two", ""),
+		}
+		o.Downloader = downloader
+	})
+	downloader.setScript(doneEvent(nil))
+	downloader.onStart = func(args []string) {
+		for _, language := range [][]string{{"en", "de"}, {"en"}}[downloader.runs-1] {
+			path := filepath.Join(argumentAfter(args, "-P"), fmt.Sprintf("Talk [%d].%s.srt", downloader.runs, language))
+			if err := os.WriteFile(path, []byte("1\n00:00:01,000 --> 00:00:02,000\nHello\n"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	s.run()
+
+	s.requireScripted()
+	if details := strings.Join(s.prompter.detailsFor("What now"), "\n"); !strings.Contains(details, "no German") {
+		t.Fatalf("the missing language is not named:\n%s", details)
+	}
 }

@@ -82,6 +82,19 @@ func TestParseArgsAcceptsSeveralURLs(t *testing.T) {
 	}
 }
 
+func TestParseArgsTakesFlagsFromBehindALink(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	links, section, cookies, done, err := parseArgs([]string{"https://a.test/1", "--section", "10-20", "b.test/2", "--cookies"}, &stdout, &stderr)
+	if err != nil || done || links != "https://a.test/1 b.test/2" || !cookies || section == nil || section.End != 20 {
+		t.Fatalf("parseArgs = (%q, %v, %t, %t, %v), want both links, the section and the cookies", links, section, cookies, done, err)
+	}
+
+	if _, _, _, done, err = parseArgs([]string{"https://a.test/1", "10-20"}, &stdout, &stderr); err == nil || !done || !strings.Contains(stderr.String(), `"10-20" is not a link`) {
+		t.Fatalf("parseArgs = (%t, %v), want a refusal: %s", done, err, stderr.String())
+	}
+}
+
 func TestParseArgsPrintsVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 

@@ -69,7 +69,7 @@ paste several links at once, or give them on the command line. caxxxd looks at t
 first one, and what you choose for it goes for the others. they are downloaded one
 after the other; each is looked up when its turn comes. a link that does not open
 or has nothing that fits does not stop the rest, and the result says which it was
-and why.
+and why. on the command line, options may stand before or after the links.
 
 ### playlists
 
