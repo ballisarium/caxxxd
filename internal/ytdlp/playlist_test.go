@@ -191,6 +191,18 @@ func TestAPageOfPlaylistsIsAListOfLists(t *testing.T) {
 	}
 }
 
+func TestAPageOfOneSiteIsNoListOfListsForItsName(t *testing.T) {
+	runner := &listRunner{
+		list: []byte(`{"_type":"playlist","id":"tag","title":"Tag","extractor":"asobichannel:tag","extractor_key":"AsobiChannelTagURL","entries":[
+			{"_type":"url","ie_key":"AsobiChannel","id":"1","title":"A talk","url":"https://asobichannel.example/watch/1"}]}`),
+		item: []byte(`{"_type":"playlist","entries":[{"id":"1","title":"A talk","ext":"mp4","vcodec":"h264","acodec":"aac","url":"https://asobichannel.example/1.mp4","format_id":"0"}]}`),
+	}
+	info, err := ytdlp.Client{Binary: "yt-dlp", Runner: runner}.Fetch(context.Background(), listURL)
+	if err != nil || info.Nested {
+		t.Fatalf("Nested = %v (%v), want single videos", info.Nested, err)
+	}
+}
+
 func TestAnEmptyPlaylistOffersNothing(t *testing.T) {
 	runner := &listRunner{list: []byte(`{"_type":"playlist","id":"p","title":"Empty","entries":[]}`)}
 	_, err := ytdlp.Client{Binary: "yt-dlp", Runner: runner}.Fetch(context.Background(), listURL)

@@ -123,7 +123,8 @@ var listSite = regexp.MustCompile(`(Tab|Playlists?|Set|Albums?|User|Channel|Seri
 // items returns what a list holds, without the gaps yt-dlp leaves for items it
 // could not read, and whether any of them may be a list as well: yt-dlp names
 // the extractor of an address it knows, and most often that of a single item. A podcast feed names
-// none, but it gives the length of an episode, which no list has.
+// none, but it gives the length of an episode, which no list has. AsobiChannel, for all
+// its name, opens single videos.
 func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 	for index, payload := range r.Entries {
 		item := &rawItem{position: index + 1, payload: payload}
@@ -134,7 +135,7 @@ func (r RawInfo) items() (items []rawItem, nested bool, err error) {
 			continue
 		}
 		items = append(items, *item)
-		nested = nested || !item.opened() && item.Duration <= 0 && (item.IEKey == "" || listSite.MatchString(item.IEKey))
+		nested = nested || !item.opened() && item.Duration <= 0 && item.IEKey != "AsobiChannel" && (item.IEKey == "" || listSite.MatchString(item.IEKey))
 	}
 	return items, nested, nil
 }
