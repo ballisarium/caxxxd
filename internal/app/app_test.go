@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -50,7 +51,7 @@ func TestTheMenuDoesNotWaitForTheToolsToRun(t *testing.T) {
 	if session.err != nil {
 		t.Fatalf("Run() = %v, want nil", session.err)
 	}
-	if session.prompter.questions[0] != "Paste a media URL" {
+	if session.prompter.questions[0] != "Paste a link" {
 		t.Fatalf("first question = %q, want the link prompt", session.prompter.questions[0])
 	}
 }
@@ -120,7 +121,7 @@ func TestALinkFromTheCommandLineIsOpenedAtOnce(t *testing.T) {
 	session.run()
 
 	session.requireDrawn("Example Video")
-	session.requireNotAsked("Paste a media URL")
+	session.requireNotAsked("Paste a link")
 	session.requireAsked("What do you want out of it?")
 }
 
@@ -138,7 +139,7 @@ func TestGoingBackToTheLinkOffersTheOneAlreadyLoaded(t *testing.T) {
 }
 
 func TestEmptyLinkReturnsToTheOpeningMenu(t *testing.T) {
-	prompter := script(pick("Media URL"), text(""), pick("Quit"))
+	prompter := script(pick("Link"), text(""), pick("Quit"))
 	prompter.autoSource = false
 	session := newSession(t, prompter).run()
 	session.requireScripted()
@@ -328,7 +329,8 @@ func TestALinkToAMomentStartsThePartThere(t *testing.T) {
 }
 
 func TestSectionBeyondVideoDurationStopsBeforeDownload(t *testing.T) {
-	session := newSession(t, script(text("https://www.youtube.com/watch?v=abc123")), func(options *app.Options) {
+	session := newSession(t, script(), func(options *app.Options) {
+		options.InitialURL = link
 		options.Section = &domain.TimeRange{Start: 120, End: 127}
 	}).run()
 
@@ -444,3 +446,35 @@ func TestALinkThatFailedInPassingIsAskedForOnceMore(t *testing.T) {
 type runnerFunc func() ([]byte, error)
 
 func (f runnerFunc) Output(context.Context, string, ...string) ([]byte, error) { return f() }
+
+func TestTheSameBrowserIsAskedAgain(t *testing.T) {
+	// Its owner may just have signed in, or let the terminal read its cookies.
+	calls := 0
+	s := newSession(t, script(text(link), pick("Browser cookies"), pick("Off"), pick("Video"), pick("Best available"), pick("MKV"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner = runnerFunc(func() ([]byte, error) {
+			if calls++; calls == 1 {
+				return nil, errors.New("ERROR: [Site] abc: This video is only available for registered users")
+			}
+			return fixture(t, "video.json"), nil
+		})
+	}).run()
+
+	s.requireScripted()
+}
+
+func TestALaterLinkThatIsTooShortForTheSectionIsNotTheEnd(t *testing.T) {
+	const item = `{"id":"%[1]s","title":"%[1]s","duration":%[1]s,"formats":[{"format_id":"1","vcodec":"none","acodec":"opus"}]}`
+	s := newSession(t, script(
+		text("https://a.test/60"), pick("Audio"), pick("Original audio"), pick("Download"),
+		pick("Download another"), text("https://a.test/4"), pick("Try another link"), text("https://a.test/60"),
+	), func(o *app.Options) {
+		o.Section = &domain.TimeRange{Start: 5, End: 9}
+		o.Client.Runner = linkRunner{"https://a.test/60": fmt.Sprintf(item, "60"), "https://a.test/4": fmt.Sprintf(item, "4")}
+	}).run()
+
+	s.requireScripted()
+	if s.err != nil {
+		t.Fatalf("Run() = %v, want the session to go on", s.err)
+	}
+	s.requireDrawn("past the end of the item")
+}

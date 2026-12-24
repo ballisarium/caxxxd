@@ -54,10 +54,8 @@ const (
 	stageResult
 	// stageBatch goes on with the next of several links.
 	stageBatch
-	// stageAgain asks for a link that failed once more, and stageSignIn does so with the
-	// session of a browser.
+	// stageAgain asks for a link that failed once more.
 	stageAgain
-	stageSignIn
 )
 
 // stepTitles are the steps the status bar counts. Several stages share one
@@ -91,7 +89,7 @@ func placeOf(current stage) string {
 		return "History"
 	case stageFolder:
 		return "Download folder"
-	case stageCookies, stageSignIn:
+	case stageCookies:
 		return "Browser cookies"
 	default:
 		return ""
@@ -157,9 +155,8 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 	case stageFolder:
 		return a.changeFolder()
 	case stageCookies:
-		return a.changeCookies()
-	case stageSignIn:
-		return a.signIn()
+		_, err := a.changeCookies()
+		return stageSource, err
 	case stageAgain:
 		return a.openAgain(ctx)
 	case stageLink:
@@ -211,14 +208,14 @@ func (a *App) step(ctx context.Context, current stage) (stage, error) {
 func (a *App) askLink(ctx context.Context) (stage, error) {
 	if link := a.initialURL; link != "" {
 		// It came with the command, so there is nothing left to ask.
-		a.initialURL = ""
+		a.initialURL, a.fromCommand = "", HasLink(link)
 		return a.openText(ctx, link, stageLink)
 	}
 
 	// Coming back to this step to fix a typo should not mean typing the whole
 	// link again.
 	typed, err := a.prompt.Text(
-		"Paste a media URL",
+		"Paste a link",
 		"One item, a playlist, or several links · Browser cookies: "+a.cookieBrowser(),
 		a.typedLinks(),
 	)
@@ -242,7 +239,7 @@ func (a *App) openText(ctx context.Context, text string, back stage) (stage, err
 	links := linksIn(text)
 	switch len(links) {
 	case 0:
-		a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
+		a.refuseText()
 		return back, nil
 	case 1:
 		a.batch = nil
@@ -251,6 +248,10 @@ func (a *App) openText(ctx context.Context, text string, back stage) (stage, err
 	default:
 		return a.openLinks(ctx, links)
 	}
+}
+
+func (a *App) refuseText() {
+	a.carry("That is not a link caxxxd can open", "Paste one full address, starting with https://")
 }
 
 // openLink starts over with a new item.
@@ -262,8 +263,12 @@ func (a *App) openLink(ctx context.Context, link string) (stage, error) {
 	return a.fetchMetadata(ctx)
 }
 
+// sectionError is a --section that the item cannot be cut to.
+type sectionError struct{ error }
+
 // resolve asks yt-dlp what the link is, and takes the answer for the current item. An
-// error that is explained is about the link, and any other ends the session.
+// error that is explained is about the link, and any other but a sectionError ends the
+// session.
 func (a *App) resolve(ctx context.Context) (outcome, error) {
 	// What went wrong with an earlier item says nothing about this one.
 	a.logs = nil
@@ -314,11 +319,11 @@ func (a *App) resolve(ctx context.Context) (outcome, error) {
 	if a.options.Section != nil {
 		if info.Playlist {
 			spinner.Fail("That is a playlist")
-			return outcomeFailed, errors.New("--section is for a single item, and this link is a playlist")
+			return outcomeFailed, &sectionError{errors.New("--section is for a single item, and this link is a playlist")}
 		}
 		if err := a.options.Section.ValidateDuration(info.Duration); err != nil {
 			spinner.Fail("That time range is not valid")
-			return outcomeFailed, fmt.Errorf("invalid --section %q: %w", a.options.Section.String(), err)
+			return outcomeFailed, &sectionError{fmt.Errorf("invalid --section %q: %w", a.options.Section.String(), err)}
 		}
 	}
 
@@ -337,8 +342,14 @@ func (a *App) resolve(ctx context.Context) (outcome, error) {
 
 // fetchMetadata looks at a link that has just been given.
 func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
+	// A link and a range from one command belong together. Any later link is another one.
+	together := a.fromCommand && len(a.queue)+len(a.batch) == 0
+	a.fromCommand = false
 	result, err := a.resolve(ctx)
-	var known *explained
+	var (
+		known  *explained
+		misfit *sectionError
+	)
 	switch {
 	case result == outcomeCancelled:
 		// The link was not refused, so it stays for another try.
@@ -349,15 +360,14 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 		return stageLink, nil
 	case errors.As(err, &known) && a.capture != nil:
 		a.url = ""
-		return a.reportFailure(known.failure,
-			recovery{"Choose another stream", "refresh the page or select another resource", stageCapture})
+		return a.reportFailure(ctx, known.failure,
+			recovery{label: "Choose another stream", detail: "refresh the page or select another resource", next: stageCapture})
 	case errors.As(err, &known):
 		// The rejected URL is not a loaded item. Do not offer it as the next
 		// answer when the user chooses to try another link.
-		return a.linkFailed(known.failure)
-	case err != nil && len(a.queue)+len(a.batch) > 0:
-		// Ending the program would take the other downloads with it.
-		return a.linkFailed(Failure{Category: FailureChoice, NextStep: upperFirst(err.Error()) + "."})
+		return a.linkFailed(ctx, known.failure)
+	case errors.As(err, &misfit) && !together:
+		return a.linkFailed(ctx, misfit.failure())
 	case err != nil:
 		return stageLink, err
 	}
@@ -376,23 +386,23 @@ func (a *App) fetchMetadata(ctx context.Context) (stage, error) {
 }
 
 // linkFailed says why a link did not open, and what can be done about it.
-func (a *App) linkFailed(failure Failure) (stage, error) {
+func (a *App) linkFailed(ctx context.Context, failure Failure) (stage, error) {
 	a.failedURL, a.url = a.url, ""
 	var ways []recovery
+	another := recovery{label: "Try another link", detail: "go back to the link field, or paste a link", next: stageLink}
+	menu := recovery{label: "Opening menu", detail: "web page capture, cookies, queue, and history", next: stageSource}
 	if len(a.batch) > 0 {
-		ways = append(ways, recovery{"Skip this link", "go on without it, " + a.otherLinks() + " to look at", stageBatch})
+		ways = append(ways, recovery{label: "Skip this link", detail: "go on without it, " + a.otherLinks() + " to look at", next: stageBatch})
+		another.detail = "go back to the link field with the others"
+		menu.detail = "leave the other links as well"
 	}
 	if failure.signInHelps() {
-		ways = append(ways, recovery{"Browser cookies", "choose the browser you are signed in with, and try the link again", stageSignIn})
+		ways = append(ways, withSession("link", stageAgain))
 	}
 	if failure.passes() {
-		ways = append(ways, recovery{"Try again", "ask for the same link once more", stageAgain})
+		ways = append(ways, recovery{label: "Try again", detail: "ask for the same link once more", next: stageAgain})
 	}
-	ways = append(ways,
-		recovery{"Try another link", "go back to the link field", stageLink},
-		recovery{"Opening menu", "web page capture, cookies, queue, and history", stageSource},
-	)
-	next, err := a.reportFailure(failure, ways...)
+	next, err := a.reportFailure(ctx, failure, append(ways, another, menu)...)
 	if next == stageSource {
 		a.batch = nil
 	}
@@ -408,19 +418,6 @@ func (a *App) openAgain(ctx context.Context) (stage, error) {
 	}
 	a.screen(stageLink)
 	return a.openLink(ctx, link)
-}
-
-// signIn chooses the browser whose session a link needs, and opens the link with it.
-func (a *App) signIn() (stage, error) {
-	before := a.preferences.CookieBrowser
-	next, err := a.changeCookies()
-	if err != nil {
-		return next, err
-	}
-	if a.preferences.CookieBrowser == before {
-		return stageLink, nil
-	}
-	return stageAgain, nil
 }
 
 // showMedia is the heading every later step refers back to.
@@ -568,7 +565,7 @@ func (a *App) askMode() (stage, error) {
 }
 
 // sameAgain describes the choices of the last download, when they make sense for
-// this item too.
+// this item too. Streams and languages belong to the item they were picked for.
 func (a *App) sameAgain() (string, bool) {
 	last := a.preferences
 	switch last.LastMode {
@@ -588,6 +585,8 @@ func (a *App) sameAgain() (string, bool) {
 			return "", false
 		}
 		return "Audio · " + audioFormatLabel(last.AudioFormat), true
+	case domain.MediaModeCover:
+		return "Cover", a.info.Playlist || a.info.Cover.Found
 	default:
 		return "", false
 	}

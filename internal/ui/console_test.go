@@ -206,10 +206,10 @@ func TestResultPanelsAreLabelled(t *testing.T) {
 
 	console.Success("Download complete", "one line")
 	console.Notice("About MP4", "another line")
-	console.Alert("Invalid URL", "a third line")
+	console.Alert("Invalid link", "a third line")
 
 	for _, fragment := range []string{
-		"✔ Download complete", "• About MP4", "✖ Invalid URL",
+		"✔ Download complete", "• About MP4", "✖ Invalid link",
 		"one line", "another line", "a third line",
 	} {
 		if !strings.Contains(output.String(), fragment) {

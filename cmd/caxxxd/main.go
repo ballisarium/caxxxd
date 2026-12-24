@@ -41,7 +41,7 @@ Options:
 
 Required tools:
   yt-dlp
-  ffmpeg
+  ffmpeg (with ffprobe)
 `
 
 func main() {
@@ -76,7 +76,7 @@ func main() {
 // without starting the interface, as with --help and --version.
 func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, section *domain.TimeRange, cookies, done bool, err error) {
 	flags := flag.NewFlagSet("caxxxd", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	// Usage is printed explicitly below so --help can go to stdout while a
 	// mistyped flag reports on stderr.
 	flags.Usage = func() {}
@@ -93,7 +93,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 				fmt.Fprint(stdout, usage)
 				return "", nil, false, true, nil
 			}
-			fmt.Fprint(stderr, "\n"+usage)
+			fmt.Fprintf(stderr, "caxxxd: %s\n\n%s", flagTrouble(err), usage)
 			return "", nil, false, true, err
 		}
 		if flags.NArg() == 0 {
@@ -128,6 +128,19 @@ func parseArgs(args []string, stdout, stderr io.Writer) (initialURL string, sect
 	}
 
 	return strings.Join(links, " "), section, cookies, false, nil
+}
+
+// flagTrouble says what is wrong with an option the way it was typed. The flag package
+// writes every one with a single dash.
+func flagTrouble(err error) string {
+	message := err.Error()
+	if name, found := strings.CutPrefix(message, "flag provided but not defined: -"); found {
+		return "unknown option --" + name
+	}
+	if name, found := strings.CutPrefix(message, "flag needs an argument: -"); found {
+		return "--" + name + " needs a value"
+	}
+	return message
 }
 
 // signalError says that caxxxd was told to end, as a closed window does.

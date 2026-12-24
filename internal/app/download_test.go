@@ -825,3 +825,47 @@ func TestAStoppedDownloadLeavesNothingThatPassesForTheResult(t *testing.T) {
 		})
 	}
 }
+
+func TestARefusedDownloadIsTriedAgainWithASession(t *testing.T) {
+	downloader := newFakeDownloader()
+	downloader.setScripts(
+		[]ytdlp.RunEvent{logEvent("ERROR: unable to download video data: HTTP Error 403: Forbidden"), doneEvent(errors.New("exit status 1"))},
+		[]ytdlp.RunEvent{completedEvent(filepath.Join(t.TempDir(), "Example Video.mkv")), doneEvent(nil)},
+	)
+	s := newSession(t, script(videoPath(pick("Browser cookies"), pick("Cancel"), pick("Browser cookies"), pick("Firefox"), pick("Quit"))...), func(o *app.Options) {
+		o.Downloader = downloader
+	}).run()
+
+	s.requireScripted()
+	s.requireArgs("--cookies-from-browser", "firefox")
+	s.requireDrawn("Download complete")
+}
+
+func TestALinkCanBePastedOverAFileThatIsThereAndOverAFailure(t *testing.T) {
+	const other = "https://a.test/other"
+	song := []answer{text(link), pick("Audio"), pick("Original audio"), pick("Download")}
+	for name, end := range map[string]ytdlp.RunEvent{"a file that is there": doneEvent(nil), "a failure": doneEvent(errors.New("exit status 1"))} {
+		t.Run(name, func(t *testing.T) {
+			downloader := newFakeDownloader(end)
+			prompter := &pastingPrompter{scriptPrompter: script(song...), after: "Download", pastes: []string{other}}
+			s := newSession(t, prompter.scriptPrompter, withMetadata(downloader), func(o *app.Options) { o.Prompter = prompter })
+			if end.Err == nil {
+				if err := os.MkdirAll(s.outputDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(s.outputDir, "Song [77] [audio].mp3"), []byte("song"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.run()
+
+			s.requireScripted()
+			if len(prompter.pastes) != 0 {
+				t.Fatal("the menu does not take a link")
+			}
+			if menus := s.prompter.menusFor("What do you want out of it?"); len(menus) != 2 {
+				t.Fatalf("the pasted link was not opened: %d items were asked about", len(menus))
+			}
+		})
+	}
+}

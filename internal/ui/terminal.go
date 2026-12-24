@@ -130,6 +130,8 @@ func silentInput(descriptor int) error {
 	}
 	const disabled = 0xff
 	settings.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.IEXTEN
+	// Ctrl+C would also throw away the part of a frame that is still on its way out.
+	settings.Lflag |= unix.NOFLSH
 	settings.Iflag &^= unix.IXON
 	settings.Cc[unix.VSUSP], settings.Cc[unix.VQUIT] = disabled, disabled
 	settings.Cc[unix.VMIN], settings.Cc[unix.VTIME] = 1, 0

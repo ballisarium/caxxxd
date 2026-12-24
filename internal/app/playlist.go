@@ -166,7 +166,12 @@ type lost struct {
 	// next time.
 	reason  string
 	passing bool
+	// live is an item that is left out for as long as it is live.
+	live bool
 }
+
+// unexplained is the reason of an item that yt-dlp left out without a word.
+const unexplained = "yt-dlp gave no reason"
 
 // missing are the items without a file. A list of lists does not say what they are.
 func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
@@ -178,7 +183,7 @@ func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 		if r.has(entry) {
 			continue
 		}
-		item := lost{entry: entry, reason: "yt-dlp gave no reason", passing: true}
+		item := lost{entry: entry, reason: unexplained, passing: true}
 		if r.stopped {
 			item.reason = "not downloaded yet"
 		}
@@ -187,7 +192,7 @@ func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 			line = r.troubleAt[entry.Position]
 		}
 		if r.streaming[entry.ID] {
-			item.reason, item.passing = "live right now, open it by itself", false
+			item.reason, item.passing, item.live = "live right now, open it by itself", false, true
 		} else if line != "" {
 			item.reason, item.passing = troubleLabel(line)
 		} else if entry.Gone {
@@ -196,6 +201,15 @@ func (r *playlistRun) missing(entries []ytdlp.Entry) []lost {
 		all = append(all, item)
 	}
 	return all
+}
+
+// reasonsDiffer reports whether every item has failed, and not all of them for the same
+// known reason. One error would then not speak for the list.
+func (r *playlistRun) reasonsDiffer(entries []ytdlp.Entry) bool {
+	missing := r.missing(entries)
+	return len(missing) == len(entries) &&
+		!slices.ContainsFunc(missing, func(item lost) bool { return item.reason == unexplained }) &&
+		slices.ContainsFunc(missing, func(item lost) bool { return item.reason != missing[0].reason })
 }
 
 // troubleLabel puts an error of yt-dlp in a few words.

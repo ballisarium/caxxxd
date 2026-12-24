@@ -11,7 +11,7 @@ import (
 )
 
 func TestOpeningMenuExplainsSourcesAndReturnsToDownload(t *testing.T) {
-	s := newSession(t, script(pick("Supported sources"), pick("‹ Back"), pick("Media URL"), text(link)))
+	s := newSession(t, script(pick("Supported sources"), pick("‹ Back"), pick("Link"), text(link)))
 	s.prompter.autoSource = false
 	s.run()
 	s.requireScripted()

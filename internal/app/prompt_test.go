@@ -7,14 +7,17 @@ import (
 )
 
 // pastingPrompter answers the opening menu by pasting, for as long as it has
-// something to paste, and follows its script everywhere else.
+// something to paste, and follows its script everywhere else. With after, it starts
+// once that row has been picked.
 type pastingPrompter struct {
 	*scriptPrompter
 	pastes []string
+	after  string
 }
 
 func (p *pastingPrompter) ChooseOrPaste(question string, choices []app.Choice, initial int, _ bool) (int, string, error) {
-	if len(p.pastes) > 0 {
+	started := p.after == "" || p.index > 0 && p.answers[p.index-1].value == p.after
+	if len(p.pastes) > 0 && started {
 		pasted := p.pastes[0]
 		p.pastes = p.pastes[1:]
 		return 0, pasted, nil
@@ -32,6 +35,6 @@ func TestALinkPastedIntoTheOpeningMenuIsLookedUpAtOnce(t *testing.T) {
 		t.Fatalf("text without a link was accepted, leaving %q", prompter.pastes)
 	}
 	session.requireDrawn("That is not a link caxxxd can open", "Example Video")
-	session.requireNotAsked("Paste a media URL")
+	session.requireNotAsked("Paste a link")
 	session.requireAsked("Video quality")
 }

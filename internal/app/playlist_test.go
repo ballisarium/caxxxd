@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -256,8 +257,9 @@ func TestAPlaylistRefusesWhatBelongsToOneItem(t *testing.T) {
 		t.Fatalf("a playlist has no single timeline, and the menu is %q", menu)
 	}
 
-	clipped := newSession(t, script(text(link)), func(o *app.Options) {
+	clipped := newSession(t, script(), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}
+		o.InitialURL = link
 		o.Section = &domain.TimeRange{Start: 1, End: 2}
 	}).run()
 	if clipped.err == nil || !strings.Contains(clipped.err.Error(), "playlist") {
@@ -277,7 +279,7 @@ func TestAQueuedPlaylistIsFollowedByTheNextItem(t *testing.T) {
 		},
 	)
 	add := func(link string) []answer {
-		return []answer{pick("Media URL"), text(link), pick("Audio"), pick("Opus"), pick("Add to queue")}
+		return []answer{pick("Link"), text(link), pick("Audio"), pick("Opus"), pick("Add to queue")}
 	}
 	s := newSession(t, script(append(append(add(link), add(link+"&other=1")...), pick("Queue"), pick("Start queue"), pick("Quit"))...), func(o *app.Options) {
 		o.Client.Runner = playlistRunner{}
@@ -341,5 +343,35 @@ func TestAListDoesNotWaitForALiveStream(t *testing.T) {
 
 	if details := s.prompter.detailsFor("What is missing"); !slices.Equal(details, []string{"", "live right now, open it by itself"}) {
 		t.Fatalf("reasons: %q", details)
+	}
+	if rows := s.prompter.menuFor("What now?"); slices.Contains(rows, "Try the missing ones again") {
+		t.Fatalf("a stream that is still live is offered again: %q", rows)
+	}
+}
+
+func TestAListWithoutASavedItemSaysWhyForEachOfThem(t *testing.T) {
+	gone, private := "ERROR: [soundcloud] %d: This track is no longer available", "ERROR: [soundcloud] %d: Private video"
+	for _, test := range []struct {
+		name    string
+		reasons []string
+		rows    []answer
+		want    []string
+	}{
+		{"different ones", []string{gone, gone, private}, []answer{pick("Show what is missing")}, []string{"Nothing was saved", "3 of 3 items"}},
+		{"the same one", []string{gone, gone, gone}, []answer{pick("Quit")}, []string{"Media is unavailable", "None of the 3 items was saved."}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var events []ytdlp.RunEvent
+			for index, reason := range test.reasons {
+				events = append(events, logEvent(fmt.Sprintf(reason, index+1)))
+			}
+			s := playlistSession(t, newFakeDownloader(append(events, doneEvent(errors.New("exit status 1")))...), test.rows...).run()
+
+			s.requireScripted()
+			s.requireDrawn(test.want...)
+			if rows := s.prompter.menuFor("What now?"); slices.Contains(rows, "Open folder") {
+				t.Fatalf("an empty folder is offered: %q", rows)
+			}
+		})
 	}
 }

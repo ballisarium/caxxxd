@@ -34,8 +34,8 @@ func TestStoppingAClipHoldsTheQueue(t *testing.T) {
 		pick("Video"), pick("Best available"), pick("MKV"),
 		pick("Save only a part"), text("10"), text("20"), pick("Add to queue"),
 	}
-	replies := append([]answer{pick("Media URL"), text("https://media.example.test/first")}, clip...)
-	replies = append(append(replies, pick("Media URL"), text("https://media.example.test/second")), clip...)
+	replies := append([]answer{pick("Link"), text("https://media.example.test/first")}, clip...)
+	replies = append(append(replies, pick("Link"), text("https://media.example.test/second")), clip...)
 	replies = append(replies, pick("Queue"), pick("Start queue"), pick("‹ Back"), pick("Quit"), pick("Quit and lose them"))
 	s := newSession(t, script(replies...), func(o *app.Options) { o.Trimmer = &interruptedTrimmer{} })
 	s.prompter.autoSource = false
@@ -55,10 +55,10 @@ func TestASkippedItemIsNotOfferedAgain(t *testing.T) {
 	// A full disk stops the queue: the next item would fail the same way.
 	downloader := newFakeDownloader(logEvent("ERROR: unable to write data: [Errno 28] No space left on device"), doneEvent(errors.New("download failed")))
 	s := newSession(t, script(
-		pick("Media URL"), text("https://media.example.test/first"), pick("Audio"), pick("Opus"), pick("Add to queue"),
-		pick("Media URL"), text("https://media.example.test/second"), pick("Audio"), pick("Opus"), pick("Add to queue"),
+		pick("Link"), text("https://media.example.test/first"), pick("Audio"), pick("Opus"), pick("Add to queue"),
+		pick("Link"), text("https://media.example.test/second"), pick("Audio"), pick("Opus"), pick("Add to queue"),
 		pick("Queue"), pick("Start queue"), pick("Skip item and view queue"), pick("‹ Back"),
-		pick("Media URL"), answer{kind: answerText, err: app.ErrBack}, pick("Quit"), pick("Quit and lose them"),
+		pick("Link"), answer{kind: answerText, err: app.ErrBack}, pick("Quit"), pick("Quit and lose them"),
 	), func(o *app.Options) { o.Downloader = downloader })
 	s.prompter.autoSource = false
 	s.run()
@@ -85,8 +85,8 @@ func TestAQueueGoesOnPastAFailureAndTriesItAgainAtTheEnd(t *testing.T) {
 	var runs [][]string
 	downloader.onStart = func(args []string) { runs = append(runs, append([]string(nil), args...)) }
 	s := newSession(t, script(
-		pick("Media URL"), text(firstURL), pick("Video"), pick("Best available"), pick("MKV"), pick("Add to queue"),
-		pick("Media URL"), text(secondURL), pick("Video"), pick("Best available"), pick("MP4"), pick("Add to queue"),
+		pick("Link"), text(firstURL), pick("Video"), pick("Best available"), pick("MKV"), pick("Add to queue"),
+		pick("Link"), text(secondURL), pick("Video"), pick("Best available"), pick("MP4"), pick("Add to queue"),
 		pick("Queue"), pick("Start queue"), pick("1 · "), pick("‹ Back"), pick("Try the unfinished ones again"), pick("Quit"),
 	), func(o *app.Options) { o.Downloader = downloader })
 	s.prompter.autoSource = false
@@ -108,7 +108,7 @@ func TestAQueueGoesOnPastAFailureAndTriesItAgainAtTheEnd(t *testing.T) {
 
 func TestQuittingAsksBeforeTheQueueIsLost(t *testing.T) {
 	s := newSession(t, script(
-		pick("Media URL"), text("https://media.example.test/first"), pick("Audio"), pick("Opus"), pick("Add to queue"),
+		pick("Link"), text("https://media.example.test/first"), pick("Audio"), pick("Opus"), pick("Add to queue"),
 		pick("Quit"), pick("Back to the queue"), pick("Start queue"), pick("Quit"),
 	))
 	s.prompter.autoSource = false

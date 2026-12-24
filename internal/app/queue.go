@@ -196,7 +196,7 @@ func (a *App) selection() (queuedDownload, error) {
 // keeps the session available for later downloads.
 func (a *App) enqueueCurrent() (stage, error) {
 	if a.url == "" {
-		return a.currentQueueSource(), errors.New("cannot queue an item without a media URL")
+		return a.currentQueueSource(), errors.New("cannot queue an item without a link")
 	}
 	if err := a.enqueue(); err != nil {
 		return a.currentQueueSource(), err

@@ -22,7 +22,7 @@ var errNoSuchChoice = errors.New("the menu returned an unknown option")
 // what typing looks through when the row does not show all of it, Apart starts a
 // new group of rows, and Quiet marks a way out rather than a choice. Acts is for
 // a row that does something at once: an Enter pressed too early to have seen the
-// menu does not count there.
+// menu does not count there. Marks is for a row that Enter marks among others.
 type Choice struct {
 	Label  string
 	Detail string
@@ -30,10 +30,11 @@ type Choice struct {
 	Apart  bool
 	Quiet  bool
 	Acts   bool
+	Marks  bool
 }
 
 func (c Choice) item(id string) ui.MenuItem {
-	return ui.MenuItem{ID: id, Label: c.Label, Detail: c.Detail, Search: c.Search, Apart: c.Apart, Quiet: c.Quiet, Acts: c.Acts}
+	return ui.MenuItem{ID: id, Label: c.Label, Detail: c.Detail, Search: c.Search, Apart: c.Apart, Quiet: c.Quiet, Acts: c.Acts, Marks: c.Marks}
 }
 
 // Prompter asks the user for one decision at a time.

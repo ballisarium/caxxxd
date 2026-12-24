@@ -191,8 +191,8 @@ func (r *editorRun) finish() (string, error) {
 }
 
 func TestTypedTextIsReturned(t *testing.T) {
-	run := startReadLine(t, "▸ Paste a media URL: ", "")
-	run.waitFor("Paste a media URL")
+	run := startReadLine(t, "▸ Paste a link: ", "")
+	run.waitFor("Paste a link")
 
 	run.send("https://example.test/clip")
 	run.waitFor("example.test/clip")
@@ -215,7 +215,7 @@ func TestTheScreenAboveATypedLineFollowsTheWindow(t *testing.T) {
 		console.SetSteps("Link", "Media", "Format", "Review", "Download")
 		console.Screen()
 		console.Step(1)
-		console.Heading("Paste a media URL", "One item per link")
+		console.Heading("Paste a link", "One item per link")
 		return console.ReadLine(in, "❯ ", "https://example.test/")
 	})
 	run.waitFor("https://example.test/")
@@ -228,7 +228,7 @@ func TestTheScreenAboveATypedLineFollowsTheWindow(t *testing.T) {
 	if err != nil || line != "https://example.test/clip-one" {
 		t.Fatalf("ReadLine() = (%q, %v), want what was typed before and after the resize", line, err)
 	}
-	run.requireFits(100, "Download", "Paste a media URL", "Clear   ", "https://example.test/clip")
+	run.requireFits(100, "Download", "Paste a link", "Clear   ", "https://example.test/clip")
 	if screen := run.output(); strings.Contains(screen[strings.LastIndex(screen, "\x1b[2J"):], "1/5") {
 		t.Fatalf("the narrow step bar outlived the narrow window:\n%q", screen)
 	}
@@ -236,8 +236,8 @@ func TestTheScreenAboveATypedLineFollowsTheWindow(t *testing.T) {
 
 func TestAPastedLineIsAnAnswerAndNotAnError(t *testing.T) {
 	// Pasting a URL is how caxxxd is normally used.
-	run := startReadLine(t, "▸ Paste a media URL: ", "")
-	run.waitFor("Paste a media URL")
+	run := startReadLine(t, "▸ Paste a link: ", "")
+	run.waitFor("Paste a link")
 
 	run.send("\x1b[200~https://www.youtube.com/watch?v=abc123\x1b[201~")
 	run.waitFor("watch?v=abc123")
@@ -288,7 +288,7 @@ func TestCtrlWDeletesBackToWhitespace(t *testing.T) {
 	// A word here is what a terminal means by one: text back to the previous
 	// space. On a path without spaces that is the whole path, which is worth
 	// knowing rather than guessing at.
-	run := startReadLine(t, "▸ Paste a media URL: ", "one two three")
+	run := startReadLine(t, "▸ Paste a link: ", "one two three")
 	run.waitFor("one two three")
 
 	run.send("\x17")
@@ -303,7 +303,7 @@ func TestCtrlWDeletesBackToWhitespace(t *testing.T) {
 }
 
 func TestCtrlUClearsTheWholeLine(t *testing.T) {
-	run := startReadLine(t, "▸ Paste a media URL: ", "https://example.test/the-wrong-one")
+	run := startReadLine(t, "▸ Paste a link: ", "https://example.test/the-wrong-one")
 	run.waitFor("the-wrong-one")
 
 	run.send("\x15")
@@ -374,8 +374,8 @@ func TestEnterOnAPrefillAcceptsIt(t *testing.T) {
 }
 
 func TestCtrlCEndsTheEditor(t *testing.T) {
-	run := startReadLine(t, "▸ Paste a media URL: ", "")
-	run.waitFor("Paste a media URL")
+	run := startReadLine(t, "▸ Paste a link: ", "")
+	run.waitFor("Paste a link")
 
 	run.send("\x03")
 
@@ -394,8 +394,8 @@ func TestCtrlCEndsTheEditor(t *testing.T) {
 }
 
 func TestCtrlCAfterEscapeEndsTheEditor(t *testing.T) {
-	run := startReadLine(t, "▸ Paste a media URL: ", "")
-	run.waitFor("Paste a media URL")
+	run := startReadLine(t, "▸ Paste a link: ", "")
+	run.waitFor("Paste a link")
 
 	// Escape leaves the key decoder waiting for more bytes. Ctrl+C must
 	// still interrupt, even when it arrives in the same terminal read.
@@ -417,8 +417,8 @@ func TestBracketedPasteIsTurnedOffOnTheWayOut(t *testing.T) {
 	// It is a mode set on the terminal, not on the file descriptor, so
 	// restoring the descriptor does not turn it off. Left on, it follows
 	// caxxxd out into the shell.
-	run := startReadLine(t, "▸ Paste a media URL: ", "")
-	run.waitFor("Paste a media URL")
+	run := startReadLine(t, "▸ Paste a link: ", "")
+	run.waitFor("Paste a link")
 
 	if _, err := run.finish(); err != nil {
 		t.Fatalf("ReadLine() = %v", err)

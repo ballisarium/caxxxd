@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestALiveViewKeepsTheKeyboardToItself(t *testing.T) {
@@ -24,6 +26,10 @@ func TestALiveViewKeepsTheKeyboardToItself(t *testing.T) {
 				console.MatchTerminal(in)
 				view := open(console)
 				<-typed
+				// Ctrl+C would throw away the half of a frame the terminal has not read.
+				if settings, err := unix.IoctlGetTermios(int(in.Fd()), unix.TIOCGETA); err != nil || settings.Lflag&unix.NOFLSH == 0 {
+					t.Errorf("Ctrl+C drops what is still on its way to the screen (%v)", err)
+				}
 				view.Stop()
 				return console.SelectItems(in, "What now?", []MenuItem{{ID: "one", Label: "One"}, {ID: "two", Label: "Two"}}, "one", 8, false)
 			})

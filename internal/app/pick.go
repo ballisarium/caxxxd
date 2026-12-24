@@ -36,13 +36,13 @@ func (a *App) pickSeveral(current stage, question string, rows []Choice, marked 
 			if row.Search == "" {
 				row.Search = row.Label
 			}
-			row.Label = mark + row.Label
+			row.Label, row.Marks = mark+row.Label, true
 			choices = append(choices, row)
 		}
 		choices[0] = Choice{Label: "Done", Detail: fmt.Sprintf("%d of %d chosen", count, len(rows)), Search: "done"}
 		choices = append(choices, backChoice)
 
-		picked, err := a.prompt.Choose(question+" · Enter marks", choices, cursor)
+		picked, err := a.prompt.Choose(question, choices, cursor)
 		switch {
 		case errors.Is(err, ErrBack), err == nil && picked == len(choices)-1:
 			return false, nil

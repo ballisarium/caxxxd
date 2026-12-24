@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ballisarium/caxxxd/internal/config"
+	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
@@ -25,6 +27,29 @@ func TestItemNumbersAreReadOrRefused(t *testing.T) {
 	} {
 		if _, err := parseItems(text, 10); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("parseItems(%q) = %v, want %q", text, err, reason)
+		}
+	}
+}
+
+func TestTheShortcutIsTheLastDownloadOrNothing(t *testing.T) {
+	item := ytdlp.MediaInfo{Cover: ytdlp.Cover{Found: true}, Formats: []ytdlp.Format{
+		{ID: "1", Extension: "mp4", Height: 360, Kind: ytdlp.FormatKindVideo}, {ID: "2", Extension: "m4a", Kind: ytdlp.FormatKindAudio},
+	}}
+	for name, test := range map[string]struct {
+		last func(*App)
+		want string
+	}{
+		"sound":          {func(a *App) { a.mode, a.audioFormat = domain.MediaModeAudio, domain.AudioFormatMP3 }, "Audio · MP3"},
+		"a cover":        {func(a *App) { a.mode = domain.MediaModeCover }, "Cover"},
+		"subtitles":      {func(a *App) { a.mode = domain.MediaModeSubtitles }, ""},
+		"picked streams": {func(a *App) { a.mode, a.manual = domain.MediaModeVideo, manualSelection{videoID: "1", audioID: "2"} }, ""},
+		"a picked sound": {func(a *App) { a.mode, a.manual = domain.MediaModeAudio, manualSelection{audioID: "2"} }, ""},
+	} {
+		a := &App{info: item, preferences: config.Config{LastMode: domain.MediaModeAudio, AudioFormat: domain.AudioFormatM4A}}
+		test.last(a)
+		a.rememberChoices(&a.preferences)
+		if got, _ := a.sameAgain(); got != test.want {
+			t.Errorf("after %s the shortcut offers %q, want %q", name, got, test.want)
 		}
 	}
 }

@@ -16,12 +16,13 @@ const sourceQuestion = "Paste a link, or choose a source"
 // askSource is the opening menu. A link pasted into it is the answer to the
 // question the first row would have asked, so it goes straight to the lookup.
 func (a *App) askSource(ctx context.Context) (stage, error) {
+	a.historyAt = 0
 	queued := "empty"
 	if len(a.queue) > 0 {
 		queued = fmt.Sprintf("%d waiting", len(a.queue))
 	}
 	choices := []Choice{
-		{Label: "Media URL", Detail: "a supported site or a direct media link"},
+		{Label: "Link", Detail: "a supported site or a direct media link"},
 		{Label: "Web page · beta", Detail: "find media playing in a browser"},
 		{Label: "Queue", Detail: queued},
 		{Label: "Download history", Detail: "open or reveal completed files"},
@@ -55,8 +56,8 @@ func (a *App) askSource(ctx context.Context) (stage, error) {
 
 func (a *App) showSources() (stage, error) {
 	a.console.Panel("Supported sources",
-		"Media URL: sites supported by your installed yt-dlp, including YouTube, Vimeo, Twitch, TikTok, SoundCloud, and many others.",
-		"Direct links: video, audio, HLS (.m3u8), and DASH (.mpd).",
+		"Links: sites supported by your installed yt-dlp, including YouTube, Vimeo, Twitch, TikTok, SoundCloud, and many others.",
+		"Direct files: video, audio, HLS (.m3u8), and DASH (.mpd).",
 		"Web page · beta: play media in a capture tab, then select a stream.",
 		"Availability depends on the site, your access, and the media format.",
 		"Full extractor list: yt-dlp --list-extractors")
@@ -68,7 +69,7 @@ func (a *App) askBrowserPage(ctx context.Context) (stage, error) {
 	page := ""
 	for {
 		var err error
-		page, err = a.ask("Web page URL", "Play media in the browser. Blank goes back.", page)
+		page, err = a.ask("Web page address", "Play media in the browser. Blank goes back.", page)
 		if errors.Is(err, ErrBack) {
 			return stageSource, nil
 		}

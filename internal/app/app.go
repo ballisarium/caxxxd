@@ -124,7 +124,11 @@ type App struct {
 	unread bool
 
 	sectionFixed bool
-	rangeDraft   domain.TimeRange
+	// historyAt is the row the history was left on, until the opening menu is back.
+	historyAt int
+	// fromCommand is a link that came with the command and has not been opened yet.
+	fromCommand bool
+	rangeDraft  domain.TimeRange
 
 	mode           domain.MediaMode
 	maxHeight      int
@@ -334,7 +338,7 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 	a.loadPreferences()
 	if a.options.ConfigureCookies {
 		a.screen(stageCookies)
-		if err := a.configureCookies(); err != nil {
+		if _, err := a.configureCookies(); err != nil {
 			if errors.Is(err, ErrInterrupted) {
 				return a.leave()
 			}
@@ -601,15 +605,17 @@ func (a *App) rememberChoices(preferences *config.Config) {
 	if a.outputDir != a.preferences.OutputDir {
 		preferences.OutputDir = a.outputDir
 	}
+	preferences.LastMode = a.mode
+	if a.manual.chosen() {
+		preferences.LastMode = ""
+	}
 	switch a.mode {
 	case domain.MediaModeVideo:
-		preferences.LastMode = a.mode
 		// What the item left no choice in says nothing about what is liked.
 		if !a.manual.chosen() && !a.combinedOnly() {
 			preferences.VideoContainer, preferences.MaxHeight = a.container, a.maxHeight
 		}
 	case domain.MediaModeAudio:
-		preferences.LastMode = a.mode
 		if a.audioFormat != "" && a.manual.audioID == "" {
 			preferences.AudioFormat = a.audioFormat
 		}

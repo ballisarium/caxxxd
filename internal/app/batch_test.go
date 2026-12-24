@@ -107,3 +107,24 @@ func TestALanguageALinkDoesNotHaveIsNamed(t *testing.T) {
 		t.Fatalf("the missing language is not named:\n%s", details)
 	}
 }
+
+func TestADeadLinkDoesNotTakeTheOthersWithIt(t *testing.T) {
+	const others = "https://a.test/1 https://a.test/2"
+	esc := answer{kind: answerChoice, err: app.ErrBack}
+	for name, ways := range map[string][]answer{
+		"another link":      {pick("Try another link")},
+		"a step back":       {esc},
+		"no browser chosen": {pick("Browser cookies"), pick("Cancel"), esc},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSession(t, script(append([]answer{text("https://a.test/gone " + others)}, ways...)...), func(o *app.Options) {
+				o.Client.Runner = linkRunner{}
+			}).run()
+
+			s.requireScripted()
+			if got := s.prompter.prefills; len(got) != 2 || got[1] != others {
+				t.Fatalf("the link field started with %q, want the links that were not looked at", got)
+			}
+		})
+	}
+}

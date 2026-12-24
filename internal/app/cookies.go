@@ -8,17 +8,15 @@ import (
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
 
-// changeCookies opens the cookie settings from the opening menu. There, a
-// setting that could not be saved is a note rather than the end of the session.
-func (a *App) changeCookies() (stage, error) {
-	err := a.configureCookies()
-	if errors.Is(err, ErrInterrupted) {
-		return stageCookies, err
-	}
-	if err != nil {
+// changeCookies opens the cookie settings in the middle of a session. There, a
+// setting that could not be saved is a note rather than the end of it.
+func (a *App) changeCookies() (chosen bool, err error) {
+	chosen, err = a.configureCookies()
+	if err != nil && !errors.Is(err, ErrInterrupted) {
 		a.carry("Browser cookies were not changed", err.Error())
+		return false, nil
 	}
-	return stageSource, nil
+	return chosen, err
 }
 
 // cookieBrowser is what the chosen browser is called, as the menus show it.
@@ -34,7 +32,9 @@ func (a *App) cookieBrowser() string {
 	return "off"
 }
 
-func (a *App) configureCookies() error {
+// configureCookies asks for the browser. It reports whether there was an answer, which
+// can be the one that was in force already.
+func (a *App) configureCookies() (chosen bool, err error) {
 	a.console.Panel("Browser cookies",
 		"Use the account already signed in to your local browser.",
 		"yt-dlp reads cookies for each lookup and download; caxxxd stores only the browser name.",
@@ -52,25 +52,22 @@ func (a *App) configureCookies() error {
 	initial := slices.IndexFunc(browsers, saved) + 1
 	choices = append(choices, Choice{Label: "Cancel", Detail: "keep the current setting", Apart: true, Quiet: true})
 	picked, err := a.prompt.Choose("Use cookies from", choices, initial)
-	if errors.Is(err, ErrBack) {
-		return nil
+	if errors.Is(err, ErrBack) || err == nil && picked == len(choices)-1 {
+		return false, nil
 	}
 	if err != nil {
-		return err
-	}
-	if picked == len(choices)-1 {
-		return nil
+		return false, err
 	}
 	if picked < 0 || picked > len(browsers) {
-		return errNoSuchChoice
+		return false, errNoSuchChoice
 	}
-	chosen := ""
+	browser := ""
 	if picked > 0 {
-		chosen = browsers[picked-1].ID
+		browser = browsers[picked-1].ID
 	}
-	if err := a.options.ConfigStore.Update(func(stored *config.Config) { stored.CookieBrowser = chosen }); err != nil {
-		return err
+	if err := a.options.ConfigStore.Update(func(stored *config.Config) { stored.CookieBrowser = browser }); err != nil {
+		return false, err
 	}
-	a.preferences.CookieBrowser, a.options.Client.CookieBrowser = chosen, chosen
-	return nil
+	a.preferences.CookieBrowser, a.options.Client.CookieBrowser = browser, browser
+	return true, nil
 }

@@ -26,7 +26,9 @@ type HistoryEntry struct {
 	CompletedAt    time.Time             `json:"completed_at"`
 	Mode           domain.MediaMode      `json:"mode"`
 	VideoContainer domain.VideoContainer `json:"video_container,omitempty"`
-	AudioFormat    domain.AudioFormat    `json:"audio_format,omitempty"`
+	// MaxHeight is zero for the best there was, and in entries of older versions.
+	MaxHeight   int                `json:"max_height,omitempty"`
+	AudioFormat domain.AudioFormat `json:"audio_format,omitempty"`
 }
 
 // HistoryStore reads and writes download history at a fixed path.

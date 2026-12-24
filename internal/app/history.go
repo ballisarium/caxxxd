@@ -31,7 +31,7 @@ func (a *App) recordHistory() {
 	case domain.MediaModeVideo:
 		// Streams picked by hand keep the container they come in.
 		if !a.manual.chosen() {
-			entry.VideoContainer = a.container
+			entry.VideoContainer, entry.MaxHeight = a.container, a.maxHeight
 		}
 	case domain.MediaModeAudio:
 		entry.AudioFormat = a.audioFormat
@@ -106,7 +106,7 @@ func (a *App) askHistory() (stage, error) {
 	}
 	choices = append(choices, backChoice)
 
-	picked, err := a.prompt.Choose("Download history", choices, 0)
+	picked, err := a.prompt.Choose("Download history", choices, min(a.historyAt, len(entries)))
 	if err != nil {
 		return stageHistory, err
 	}
@@ -117,6 +117,7 @@ func (a *App) askHistory() (stage, error) {
 		return stageHistory, errNoSuchChoice
 	}
 
+	a.historyAt = picked
 	entry := entries[picked]
 	actions := make([]Choice, 0, 4)
 	actionKinds := make([]historyAction, 0, 4)
@@ -128,7 +129,7 @@ func (a *App) askHistory() (stage, error) {
 		actionKinds = append(actionKinds, historyActionOpen, historyActionReveal)
 	}
 	actions = append(actions,
-		Choice{Label: "Repeat with these settings", Detail: "enter the URL again"},
+		Choice{Label: "Repeat with these settings", Detail: "give the link again"},
 		backChoice,
 	)
 	actionKinds = append(actionKinds, historyActionRepeat, historyActionBack)
@@ -208,7 +209,7 @@ func (a *App) repeatHistoryEntry(entry config.HistoryEntry) {
 	case domain.MediaModeVideo:
 		a.mode = domain.MediaModeVideo
 		if entry.VideoContainer != "" {
-			a.container = entry.VideoContainer
+			a.container, a.maxHeight = entry.VideoContainer, entry.MaxHeight
 		}
 	case domain.MediaModeAudio:
 		a.mode = domain.MediaModeAudio
@@ -217,5 +218,7 @@ func (a *App) repeatHistoryEntry(entry config.HistoryEntry) {
 		}
 	case domain.MediaModeSubtitles:
 		a.mode = domain.MediaModeSubtitles
+	case domain.MediaModeCover:
+		a.mode = domain.MediaModeCover
 	}
 }

@@ -35,17 +35,18 @@ paste or type a link in the opening menu. caxxxd looks it up and asks what you
 want out of it: **Video**, **Audio**, **Subtitles**, or **Cover**. then choose a
 quality or a format, check the review, and download. questions with one possible
 answer are not asked, and **Same as last time** goes straight to the review with the
-settings of your last download. the bar at the top shows which step you are on.
+settings of your last download. it is left out after subtitles and hand-picked streams,
+which belong to one item. the bar at the top shows which step you are on.
 
 the opening menu also has **Web page · beta** for media on a page yt-dlp does not
 know, the queue, and the history. **Download folder** and **Browser cookies** show
 the current settings and are remembered. a link on the command line is looked up
-right away. a link that did not open can be tried again from the same screen, also
-with the session of your browser when the site wants one.
+right away. a link or a download that failed can be tried again from the same screen,
+also with the session of your browser when the site wants one.
 
 use the arrow keys and Enter to choose; Esc goes back and Ctrl+C exits. what you
 chose stays chosen when you go back. Esc also stops a lookup, and the link stays in
-the field. an empty media URL returns to the opening menu. long lists support
+the field. an empty link returns to the opening menu. long lists support
 typing to filter, and Esc clears the filter before it goes back. a list that
 does not fit the window scrolls and shows your position; Page Up, Page Down,
 Home, and End move through it. when a row is shortened, its selected
@@ -156,7 +157,7 @@ only disconnects when capture ends: it leaves the browser, tabs, and profile
 open. connected capture watches its new tab and related players/popups, not
 unrelated existing tabs. endpoints must be on loopback. Safari does not expose
 a supported equivalent for capturing an ordinary open tab; its cookies can
-still be used through **Media URL** and `--cookies`.
+still be used through **Link** and `--cookies`.
 
 captured addresses stay out of the resource menu. the address, request context,
 and domain-scoped cookies are passed to yt-dlp through private temporary files,
@@ -172,7 +173,7 @@ among its arguments. other accounts on the same Mac can see them while it runs.
 this does not guarantee every page: DRM, browser-only blobs without a reusable
 media URL, expiring links, partitioned cookies, and custom authorization headers
 may prevent downloads. play or refresh the page and select a fresh resource
-when a link expires. existing `--cookies` settings apply to **Media URL**;
+when a link expires. existing `--cookies` settings apply to **Link**;
 browser capture uses the selected capture session.
 connected sessions export cookies only for the selected media address; a
 stream needing cookies on additional CDN hosts may need **Separate browser**.
@@ -190,8 +191,8 @@ not added twice. the queue is held only in memory; caxxxd asks before it quits w
 items waiting. source addresses are not saved.
 
 **Download history** lists the last 100 verified local outputs, newest first.
-open a file, show it in Finder, or repeat its format and folder settings with
-a new URL. files that are gone are marked **missing**. history is stored in
+open a file, show it in Finder, or repeat its format, resolution, and folder with
+a new link. files that are gone are marked **missing**. history is stored in
 private `history.json` beside the preferences; it contains local paths and
 format choices, without source addresses or cookies. a settings or history file
 that cannot be read is kept as `config.json.broken` or `history.json.broken`, and

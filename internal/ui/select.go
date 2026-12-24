@@ -31,6 +31,8 @@ type MenuItem struct {
 	// or opening a file. It does not take an Enter before there was time to see
 	// what the menu offers: that one was meant for the screen before.
 	Acts bool
+	// Marks is for a row that Enter only marks, among others that can be marked.
+	Marks bool
 }
 
 // menuOptions is how one menu behaves beyond the rows it offers.
@@ -38,11 +40,11 @@ type menuOptions struct {
 	height int
 	filter bool
 	live   bool
-	// paste makes pasted text an answer of its own instead of a filter. It is
-	// the opening menu's, which also has nothing for Esc to go back to.
+	// paste makes pasted text an answer of its own instead of a filter.
 	paste bool
 	// typing makes the first character typed an answer as well. Whoever starts to
-	// type an address there has not looked for the field first.
+	// type an address there has not looked for the field first. It is the opening
+	// menu's, which also has nothing for Esc to go back to.
 	typing bool
 	// layout makes the prompt and the items again for another width.
 	layout func(width int) (string, []MenuItem)
@@ -230,6 +232,10 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 		if keys.pasting && !unicode.IsPrint(key) {
 			continue
 		}
+		if key != '\r' && key != '\n' {
+			// Whoever has moved in between is not holding Enter down.
+			c.entered = time.Time{}
+		}
 		previous := query
 		switch key {
 		case '\x04':
@@ -244,10 +250,21 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 				break
 			}
 			choice := items[matches[selected]]
-			rested := time.Since(c.entered) >= actingDelay
+			before := time.Since(c.entered)
 			c.entered = time.Now()
-			if choice.Acts && (!rested || time.Since(opened) < actingDelay) {
+			if choice.Acts && (before < actingDelay || time.Since(opened) < actingDelay) {
 				break
+			}
+			if choice.Acts && before < holdingDelay {
+				// Either a second press, or a key that has been down since the last menu.
+				// In that case it is about to come again.
+				again, err := keys.ready(repeatDelay)
+				if err != nil {
+					return "", err
+				}
+				if again {
+					break
+				}
 			}
 			question, _, _ := strings.Cut(prompt, "\n")
 			answer := indent(c.theme.Slate.Sprint(question+"  ") + c.theme.Ink.Sprint(choice.Label))
@@ -294,10 +311,16 @@ func (c *Console) selectMenu(in *os.File, prompt string, provideItems func() ([]
 	}
 }
 
-// actingDelay is how long a menu is on screen before a row that acts takes an
-// Enter, and how long the key has to rest before. The second one of a double press
-// comes well within it, and so does every one of a key that is held down.
-const actingDelay = 300 * time.Millisecond
+const (
+	// actingDelay is how long a menu is on screen before a row that acts takes an
+	// Enter, and how long the key has to rest before. The second one of a double
+	// press comes well within it.
+	actingDelay = 300 * time.Millisecond
+	// holdingDelay is longer than macOS usually waits before a key that is held down
+	// comes again, and repeatDelay is longer than it then takes from one to the next.
+	holdingDelay = 700 * time.Millisecond
+	repeatDelay  = 200 * time.Millisecond
+)
 
 // rankMenuItems is which items hold every word typed, in their own order, except
 // that the ones someone typing this most likely means come first.
@@ -379,7 +402,7 @@ func (c *Console) menuSpace(in *os.File, prompt string, items []MenuItem, option
 	if options.filter {
 		head++
 	}
-	wanted := head + min(len(items), menuLeastRows) + len(c.menuFoot(width, "", options)) + 1
+	wanted := head + min(len(items), menuLeastRows) + len(c.menuFoot(width, "", "Select", options)) + 1
 	label := menuLabelWidth(items, width-2*margin)
 	if slices.ContainsFunc(items, func(item MenuItem) bool {
 		return menuUntold(item, label, width-2*margin) != ""
@@ -390,12 +413,12 @@ func (c *Console) menuSpace(in *os.File, prompt string, items []MenuItem, option
 }
 
 // menuFoot is the lines that say what the keys do.
-func (c *Console) menuFoot(width int, query string, options menuOptions) []string {
-	keys := []string{"↑↓", "Move", "Enter", "Select"}
+func (c *Console) menuFoot(width int, query, enter string, options menuOptions) []string {
+	keys := []string{"↑↓", "Move", "Enter", enter}
 	switch {
 	case query != "":
 		keys = append(keys, "Esc", "Clear filter")
-	case !options.paste:
+	case !options.typing:
 		keys = append(keys, "Esc", "Back")
 	}
 	keys = append(keys, "Ctrl+C", "Quit")
@@ -440,10 +463,14 @@ func (c *Console) menuView(in *os.File, prompt string, items []MenuItem, matches
 	label := menuLabelWidth(items, width-2*margin)
 
 	var description []string
+	enter := "Select"
 	if len(ordered) > 0 {
 		description = c.menuDescription(ordered[selected], label, width, menuMostLines)
+		if ordered[selected].Marks {
+			enter = "Mark"
+		}
 	}
-	foot := c.menuFoot(width, query, options)
+	foot := c.menuFoot(width, query, enter, options)
 
 	// What is above the menu is spoken for, and so are its question and the line
 	// the cursor rests on. What is left goes to the selected row and the keys,

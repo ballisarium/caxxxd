@@ -17,7 +17,7 @@ type FailureCategory string
 
 const (
 	FailureNone            FailureCategory = ""
-	FailureInvalidURL      FailureCategory = "Invalid URL"
+	FailureInvalidURL      FailureCategory = "Invalid link"
 	FailureUnsupported     FailureCategory = "Page not supported"
 	FailureUnavailable     FailureCategory = "Media is unavailable"
 	FailureRestricted      FailureCategory = "Not available in your country"
@@ -48,6 +48,7 @@ const (
 	FailureNoCover         FailureCategory = "No cover was saved"
 	FailureStream          FailureCategory = "The browser stream is gone"
 	FailurePartial         FailureCategory = "Some items were not saved"
+	FailureNoItems         FailureCategory = "Nothing was saved"
 )
 
 // Failure is what an error report shows: a category, a next step, and the raw
@@ -86,6 +87,10 @@ type explained struct {
 func (e *explained) Error() string { return string(e.failure.Category) + ": " + e.failure.Detail }
 
 func explain(failure Failure) error { return &explained{failure: failure} }
+
+func (e *sectionError) failure() Failure {
+	return Failure{Category: FailureChoice, NextStep: upperFirst(e.Error()) + "."}
+}
 
 // stopsQueue reports whether the next download would fail for the same reason.
 func (f Failure) stopsQueue() bool {

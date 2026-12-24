@@ -582,7 +582,7 @@ func TestBackTransitions(t *testing.T) {
 		{
 			name:   "the media choice returns to the link",
 			script: []answer{text(link), pick("‹ Back")},
-			want:   "Paste a media URL",
+			want:   "Paste a link",
 		},
 		{
 			name:   "video quality returns to the media choice",

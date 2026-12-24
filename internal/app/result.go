@@ -47,15 +47,22 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 	for {
 		a.screen(stageDownload)
 		a.console.PanelFields("You already have this file", a.fileFields())
-		picked, err := a.prompt.Choose("What now?", []Choice{
+		picked, pasted, err := a.chooseOrPaste("What now?", []Choice{
 			{Label: "Open file", Detail: "open with your default app", Acts: true},
 			{Label: "Reveal in Finder", Detail: "show the file in Finder", Acts: true},
 			{Label: "Download again", Detail: "replace this file with a new one", Acts: true},
-			{Label: "Download another", Detail: "choose a new link or web page"},
+			another,
 			backChoice,
-		}, 0)
+			quitChoice,
+		}, 0, false)
 		if err != nil {
 			return stageReview, err
+		}
+		if pasted != "" {
+			if next, opened, err := a.openPasted(ctx, pasted); opened {
+				return next, err
+			}
+			continue
 		}
 		switch picked {
 		case 0:
@@ -68,6 +75,8 @@ func (a *App) endThere(ctx context.Context, path string) (stage, error) {
 		case 3:
 			a.resetForNextDownload()
 			return stageSource, nil
+		case 5:
+			return stageReview, errQuit
 		default:
 			return stageReview, nil
 		}
@@ -128,29 +137,37 @@ func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 		})
 	}
 
-	again := recovery{"Try again", "resume the same download where supported", stageDownload}
-	if a.unread {
-		// Nobody has seen the item, so there is nothing to go back to and change.
-		next, err := a.reportFailure(failure, again, recovery{"Back to the queue", "it waits there with the others", stageReview})
-		if err == nil && next == stageReview {
-			return a.requeue()
+	if count := len(a.entries()); a.info.Playlist && !a.info.Nested && count > 1 && a.playlist.empty() && len(a.covers) == 0 {
+		if a.playlist.reasonsDiffer(a.entries()) {
+			return a.reportPlaylist(ctx, false)
 		}
-		return next, err
+		failure.NextStep = fmt.Sprintf("None of the %d items was saved. ", count) + failure.NextStep
 	}
-	change := recovery{"Change something", "go back to the review", stageReview}
+
+	again := recovery{label: "Try again", detail: "resume the same download where supported", next: stageDownload}
+	change := recovery{label: "Change something", detail: "go back to the review", next: stageReview}
+	recapture := recovery{label: "Recapture stream", detail: "play or reload the page, then choose a fresh stream", next: stageCapture}
+	ways := []recovery{again, change}
 	switch {
+	case a.unread:
+		// Nobody has seen the item, so there is nothing to go back to and change.
+		ways[1] = recovery{label: "Back to the queue", detail: "it waits there with the others", next: stageReview}
 	case failure.Category == FailureStream:
-		return a.reportFailure(failure,
-			recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture}, change)
+		ways = []recovery{recapture, change}
 	case a.capture != nil:
-		return a.reportFailure(failure, again, change,
-			recovery{"Recapture stream", "play or reload the page, then choose a fresh stream", stageCapture})
+		ways = append(ways, recapture)
 	case failure.Category == FailureOutputDirectory:
 		change.detail = "choose another folder"
-		return a.reportFailure(failure, change, again)
-	default:
-		return a.reportFailure(failure, again, change)
+		ways = []recovery{change, again}
 	}
+	if failure.signInHelps() && a.capture == nil {
+		ways = append([]recovery{withSession("download", stageDownload)}, ways...)
+	}
+	next, err := a.reportFailure(ctx, failure, ways...)
+	if a.unread && err == nil && next == stageReview {
+		return a.requeue()
+	}
+	return next, err
 }
 
 // fileFields say where the file is. The card shortens a folder from its front. A
@@ -217,11 +234,14 @@ func (a *App) reportSuccess(ctx context.Context) (stage, error) {
 	}
 }
 
+// another goes on with something new.
+var another = Choice{Label: "Download another", Detail: "choose a new link or web page, or paste a link"}
+
 // whatNow asks what to do after a result. It handles the ways out that are the
 // same everywhere, and returns the index of any other choice, or -1.
 func (a *App) whatNow(ctx context.Context, choices []Choice) (next stage, picked int, err error) {
 	own := len(choices)
-	choices = append(slices.Clip(choices), Choice{Label: "Download another", Detail: "choose a new link or web page, or paste a link"})
+	choices = append(slices.Clip(choices), another)
 	more := -1
 	if len(a.queue) > 0 {
 		more = len(choices)
@@ -259,11 +279,24 @@ func (a *App) chooseOrPaste(question string, choices []Choice, initial int, typi
 	return picked, "", err
 }
 
+// openPasted leaves the item at hand for the link in a text, if there is one.
+func (a *App) openPasted(ctx context.Context, text string) (next stage, opened bool, err error) {
+	if !HasLink(text) {
+		a.refuseText()
+		return stageSource, false, nil
+	}
+	a.resetForNextDownload()
+	next, err = a.openText(ctx, text, stageSource)
+	return next, true, err
+}
+
 // reportPlaylist says what of a list was saved, what was there, and what is
-// missing. One item that is gone must not hide the others, nor pass unnoticed.
+// missing. One item that is gone must not hide the others, nor pass unnoticed. A list
+// can come here without a single file, when its items have not failed for one reason.
 func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 	missing := a.playlist.missing(a.entries())
 	passing := slices.ContainsFunc(missing, func(item lost) bool { return item.passing })
+	nothing := len(a.playlist.files)+len(a.playlist.there) == 0
 
 	type row struct {
 		choice Choice
@@ -276,22 +309,25 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 		Choice{Label: "Try the missing ones again", Detail: "keep what is there and ask for the rest", Acts: true},
 		func() (stage, bool, error) { return stageDownload, true, nil },
 	}
-	rows := []row{{
-		Choice{Label: "Open folder", Detail: "show the files in Finder", Acts: true},
-		stay(func() error {
-			if err := a.options.OpenFile(a.playlistFolder()); err != nil {
-				a.carryHint("Could not open Finder. The files are still where it says above.")
-			}
-			return nil
-		}),
-	}}
+	var rows []row
+	if !nothing {
+		rows = append(rows, row{
+			Choice{Label: "Open folder", Detail: "show the files in Finder", Acts: true},
+			stay(func() error {
+				if err := a.options.OpenFile(a.playlistFolder()); err != nil {
+					a.carryHint("Could not open Finder. The files are still where it says above.")
+				}
+				return nil
+			}),
+		})
+	}
 	switch {
 	case stopped:
 		again.choice = Choice{Label: "Continue", Detail: "keep what is there and go on with the rest", Acts: true}
 		rows = append([]row{again}, rows...)
 	case passing:
 		rows = append([]row{again}, rows...)
-	case len(missing) > 0:
+	case slices.ContainsFunc(missing, func(item lost) bool { return !item.live }):
 		rows = append(rows, again)
 	}
 	if len(missing) > 0 {
@@ -307,6 +343,8 @@ func (a *App) reportPlaylist(ctx context.Context, stopped bool) (stage, error) {
 		switch {
 		case stopped:
 			a.console.PanelFields("Stopped", fields)
+		case nothing && len(missing) > 0:
+			a.console.AlertFields(string(FailureNoItems), fields)
 		case len(missing) > 0:
 			a.console.AlertFields(string(FailurePartial), fields)
 		case len(a.playlist.files) == 0:
@@ -362,7 +400,9 @@ func (a *App) playlistFields(missing int) []ui.Field {
 	if missing > 0 {
 		fields = append(fields, ui.Field{Label: "Missing", Value: fmt.Sprintf("%d of %s", missing, counted(len(a.entries()), "item"))})
 	}
-	fields = append(fields, ui.Field{Label: "Folder", Value: shown(collapseHome(a.playlistFolder(), a.options.Home))})
+	if len(folders) > 0 {
+		fields = append(fields, ui.Field{Label: "Folder", Value: shown(collapseHome(a.playlistFolder(), a.options.Home))})
+	}
 	if note := previewNote(a.playlist.previewCount()); note != "" {
 		fields = append(fields, ui.Field{Label: "Previews", Value: note, Whole: true})
 	}
@@ -406,31 +446,48 @@ type recovery struct {
 	label  string
 	detail string
 	next   stage
+	// signIn asks for a browser first, and leads on only with an answer.
+	signIn bool
+}
+
+// withSession is a way out for what the site may open to someone it knows.
+func withSession(what string, next stage) recovery {
+	return recovery{
+		label:  "Browser cookies",
+		detail: "choose your signed-in browser and try the " + what + " again",
+		next:   next, signIn: true,
+	}
 }
 
 // reportFailure explains what went wrong and offers the ways forward. The raw
 // output is kept behind a choice: it is the second question someone asks, not
-// the first.
-func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
-	if a.current == stageDownload && len(a.queue) > 0 {
-		ways = append(ways, recovery{"Skip item and view queue", "keep the remaining selections", stageQueue})
+// the first. Another link can be pasted where nothing else would be lost with it.
+func (a *App) reportFailure(ctx context.Context, failure Failure, ways ...recovery) (stage, error) {
+	current := a.current
+	if current == stageDownload && len(a.queue) > 0 {
+		ways = append(ways, recovery{label: "Skip item and view queue", detail: "keep the remaining selections", next: stageQueue})
 	}
+	alone := a.capture == nil && len(a.batch) == 0 && !a.inBatch() && !a.unread
 	failure.Detail = ytdlp.SafeDiagnostic(failure.Detail)
 	if failure.Category == FailureNone {
 		failure.Category = FailureTool
 	}
 	a.failure = failure
 
-	fallback := stageLink
-	if len(ways) > 0 && ways[0].next != stageAgain && ways[0].next != stageSignIn {
-		fallback = ways[0].next
+	// One step back: to the choices that led here, to the page, or to the link.
+	back := stageLink
+	switch {
+	case current == stageDownload:
+		back = stageReview
+	case a.capture != nil:
+		back = stageCapture
 	}
 
 	details := false
 	for {
 		// The failure keeps its own screen: asking for the raw output redraws
 		// it with the output in place, rather than below the menu that offered it.
-		a.screen(a.current)
+		a.screen(current)
 		a.console.Alert(string(failure.Category), failure.NextStep)
 		if details {
 			a.console.Bullets(a.detailLines())
@@ -445,21 +502,38 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 			quitChoice,
 		)
 
-		picked, err := a.prompt.Choose("What now?", choices, 0)
+		var (
+			picked int
+			pasted string
+			err    error
+		)
+		if alone {
+			picked, pasted, err = a.chooseOrPaste("What now?", choices, 0, false)
+		} else {
+			picked, err = a.prompt.Choose("What now?", choices, 0)
+		}
 		if errors.Is(err, ErrBack) {
-			// One step back: to the choices that led here, or to the link.
 			a.queueRunning = false
-			if a.current == stageDownload {
-				return stageReview, nil
-			}
-			return fallback, nil
+			return back, nil
 		}
 		if err != nil {
-			return fallback, err
+			return back, err
 		}
 
 		switch {
+		case pasted != "":
+			if next, opened, err := a.openPasted(ctx, pasted); opened {
+				return next, err
+			}
 		case picked < len(ways):
+			if ways[picked].signIn {
+				a.screen(stageCookies)
+				if chosen, err := a.changeCookies(); err != nil {
+					return back, err
+				} else if !chosen {
+					continue
+				}
+			}
 			switch ways[picked].next {
 			case stageDownload:
 			case stageQueue:
@@ -472,7 +546,7 @@ func (a *App) reportFailure(failure Failure, ways ...recovery) (stage, error) {
 		case picked == len(ways):
 			details = !details
 		default:
-			return fallback, errQuit
+			return back, errQuit
 		}
 	}
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +18,17 @@ type historyTestPrompter struct {
 	picks     []int
 	questions []string
 	menus     [][]Choice
+	initial   []int
 }
 
 func (p *historyTestPrompter) Text(string, string, string) (string, error) {
 	return "", ErrInterrupted
 }
 
-func (p *historyTestPrompter) Choose(question string, choices []Choice, _ int) (int, error) {
+func (p *historyTestPrompter) Choose(question string, choices []Choice, initial int) (int, error) {
 	p.questions = append(p.questions, question)
 	p.menus = append(p.menus, append([]Choice(nil), choices...))
+	p.initial = append(p.initial, initial)
 	if len(p.picks) == 0 {
 		return 0, ErrInterrupted
 	}
@@ -300,5 +303,42 @@ func TestADamagedHistoryIsKeptAndANewOneStarted(t *testing.T) {
 	}
 	if len(app.pending) != 1 || !strings.Contains(app.pending[0].title, "was damaged") {
 		t.Fatalf("nothing is said about it: %+v", app.pending)
+	}
+}
+
+func TestARepeatRestoresTheResolutionAndTheCover(t *testing.T) {
+	app, history, _ := newHistoryTestApp(t, 0, 2)
+	path := filepath.Join(filepath.Dir(history.Path), "small.mp4")
+	if err := os.WriteFile(path, []byte("verified media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.mode, app.completedPath = domain.MediaModeVideo, path
+	app.container, app.maxHeight = domain.VideoContainerMP4, 360
+	app.recordHistory()
+	app.maxHeight = 0
+
+	if _, err := app.askHistory(); err != nil {
+		t.Fatal(err)
+	}
+	if app.maxHeight != 360 || app.container != domain.VideoContainerMP4 {
+		t.Fatalf("a repeat asks for %dp in %s", app.maxHeight, app.container)
+	}
+	if app.repeatHistoryEntry(config.HistoryEntry{Path: path, Mode: domain.MediaModeCover}); app.mode != domain.MediaModeCover {
+		t.Fatalf("a repeated cover starts as %q", app.mode)
+	}
+}
+
+func TestTheHistoryStaysWhereItWas(t *testing.T) {
+	app, history, prompt := newHistoryTestApp(t, 1, 3, 2)
+	for _, name := range []string{"a.mp3", "b.mp3"} {
+		writeHistoryMedia(t, history, name, config.HistoryEntry{Mode: domain.MediaModeAudio})
+	}
+	for range 2 {
+		if next, err := app.askHistory(); err != nil {
+			t.Fatal(next, err)
+		}
+	}
+	if want := []int{0, 0, 1}; !slices.Equal(prompt.initial, want) {
+		t.Fatalf("the menus started on the rows %v, want %v", prompt.initial, want)
 	}
 }

@@ -22,7 +22,7 @@ func TestReadLineFallsBackToWholeLines(t *testing.T) {
 		_ = writer.Close()
 	}()
 
-	value, err := console.ReadLine(reader, "▸ Paste a media URL: ", "")
+	value, err := console.ReadLine(reader, "▸ Paste a link: ", "")
 	if err != nil {
 		t.Fatalf("ReadLine() = %v", err)
 	}
@@ -64,9 +64,9 @@ func TestReadLineStillShowsTheQuestionWithoutATerminal(t *testing.T) {
 		_ = writer.Close()
 	}()
 
-	_, _ = console.ReadLine(reader, "▸ Paste a media URL: ", "")
+	_, _ = console.ReadLine(reader, "▸ Paste a link: ", "")
 
-	if !strings.Contains(output.String(), "Paste a media URL") {
+	if !strings.Contains(output.String(), "Paste a link") {
 		t.Fatalf("the question was not asked:\n%q", output.String())
 	}
 }

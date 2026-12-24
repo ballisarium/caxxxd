@@ -94,12 +94,14 @@ func (a *App) openLinks(ctx context.Context, links []string) (stage, error) {
 	return a.openLink(ctx, links[0])
 }
 
-// typedLinks is what the link field starts with: what was given last time.
+// typedLinks is what the link field starts with: what was given last time, without a
+// link that was refused.
 func (a *App) typedLinks() string {
-	if a.url == "" {
-		return ""
+	links := a.batch
+	if a.url != "" {
+		links = append([]string{a.url}, links...)
 	}
-	return strings.Join(append([]string{a.url}, a.batch...), " ")
+	return strings.Join(links, " ")
 }
 
 // startDownload begins with what has been reviewed. Several links are a queue.
@@ -120,17 +122,20 @@ func (a *App) readQueued(ctx context.Context) (next stage, ready bool, err error
 	chosen := a.subtitles
 	a.console.Heading(linkLabel(a.url), "")
 	result, err := a.resolve(ctx)
-	var known *explained
+	var (
+		known  *explained
+		misfit *sectionError
+	)
 	switch {
 	case ctx.Err() != nil:
 		return stageReview, false, ctx.Err()
 	case result == outcomeCancelled:
 		next, err = a.requeue()
 		return next, false, err
-	case errors.Is(err, errQuit), errors.Is(err, ErrDependenciesMissing):
-		return stageReview, false, err
+	case errors.As(err, &misfit):
+		err = explain(misfit.failure())
 	case err != nil && !errors.As(err, &known):
-		err = explain(Failure{Category: FailureChoice, NextStep: upperFirst(err.Error()) + "."})
+		return stageReview, false, err
 	}
 	if err == nil {
 		if reason := a.misfit(chosen); reason != "" {

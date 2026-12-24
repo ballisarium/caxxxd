@@ -432,6 +432,38 @@ func TestAHeldEnterDoesNotAct(t *testing.T) {
 	}
 }
 
+func TestAKeyHeldSinceTheMenuBeforeDoesNotAct(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// more is how often the key comes again, once it has been down long enough.
+		more int
+		want string
+	}{{"held", 4, "back"}, {"pressed twice", 0, "now"}} {
+		t.Run(test.name, func(t *testing.T) {
+			run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {
+				if _, err := console.SelectItems(in, "Format?", []MenuItem{{ID: "mp4", Label: "MP4"}}, "mp4", 8, false); err != nil {
+					return "", err
+				}
+				return console.SelectItems(in, "Start?", []MenuItem{{ID: "now", Label: "Download", Acts: true}, {ID: "back", Label: "Back"}}, "now", 8, false)
+			})
+			run.waitFor("Format?")
+			run.send("\r")
+			run.waitFor("Start?")
+			time.Sleep(actingDelay + 100*time.Millisecond)
+			for range 1 + test.more {
+				run.send("\r")
+				time.Sleep(90 * time.Millisecond)
+			}
+			if test.more > 0 {
+				run.send("\x1b[B\r")
+			}
+			if result := <-run.result; result.err != nil || result.line != test.want {
+				t.Fatalf("menu returned (%q, %v), want %q", result.line, result.err, test.want)
+			}
+		})
+	}
+}
+
 func TestAShortWindowKeepsWhatTheScreenIsFor(t *testing.T) {
 	for _, window := range []pty.Winsize{{Rows: 15, Cols: 40}, {Rows: 12, Cols: 80}} {
 		run := startTerminalPrompt(t, func(console *Console, in *os.File) (string, error) {

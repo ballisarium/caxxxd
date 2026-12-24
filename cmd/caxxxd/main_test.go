@@ -136,8 +136,8 @@ func TestParseArgsReportsUnknownFlags(t *testing.T) {
 	if _, _, _, done, err := parseArgs([]string{"--nope"}, &stdout, &stderr); err == nil || !done {
 		t.Fatalf("unknown flags must fail: done=%t err=%v", done, err)
 	}
-	if !strings.Contains(stderr.String(), "Usage:") {
-		t.Fatalf("stderr = %q, want usage", stderr.String())
+	if !strings.Contains(stderr.String(), "caxxxd: unknown option --nope\n") || !strings.Contains(stderr.String(), "Usage:") {
+		t.Fatalf("stderr = %q, want the option and usage", stderr.String())
 	}
 }
 

@@ -14,14 +14,14 @@ func TestCanceledPromptsReturnToTheirOwningScreen(t *testing.T) {
 		name    string
 		replies []answer
 	}{
-		{"URL", []answer{pick("Media URL"), backText, pick("Quit")}},
+		{"URL", []answer{pick("Link"), backText, pick("Quit")}},
 		{"web page", []answer{pick("Web page"), backText, pick("Quit")}},
 		{"browser port", []answer{pick("Web page"), text("https://example.test/player"), pick("Chrome debugging port"), backText, pick("‹ Back"), backText, pick("Quit")}},
-		{"clip start", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), backText, pick("Quit")}},
-		{"clip end", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), text("5"), backText, backText, pick("Quit")}},
-		{"cover", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Cover"), pick("‹ Back"), pick("Quit")}},
-		{"folder", []answer{pick("Media URL"), text("https://example.test/video"), pick("Video"), pick("Best available"), pick("MKV"), pick("Change download folder"), backText, pick("Quit")}},
-		{"lossy confirmation", []answer{pick("Media URL"), text("https://example.test/video"), pick("Audio"), pick("WAV"), backMenu, pick("MP3"), pick("Quit")}},
+		{"clip start", []answer{pick("Link"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), backText, pick("Quit")}},
+		{"clip end", []answer{pick("Link"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Save only a part"), text("5"), backText, backText, pick("Quit")}},
+		{"cover", []answer{pick("Link"), text("https://example.test/video"), pick("Audio"), pick("Opus"), pick("Cover"), pick("‹ Back"), pick("Quit")}},
+		{"folder", []answer{pick("Link"), text("https://example.test/video"), pick("Video"), pick("Best available"), pick("MKV"), pick("Change download folder"), backText, pick("Quit")}},
+		{"lossy confirmation", []answer{pick("Link"), text("https://example.test/video"), pick("Audio"), pick("WAV"), backMenu, pick("MP3"), pick("Quit")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prompter := script(tc.replies...)
@@ -39,7 +39,7 @@ func TestCanceledPromptsReturnToTheirOwningScreen(t *testing.T) {
 }
 
 func TestEscapeFromDownloadFailureDoesNotRetryTheOperation(t *testing.T) {
-	replies := append([]answer{pick("Media URL")}, videoPath(answer{kind: answerChoice, err: app.ErrBack}, pick("Quit"))...)
+	replies := append([]answer{pick("Link")}, videoPath(answer{kind: answerChoice, err: app.ErrBack}, pick("Quit"))...)
 	prompter := script(replies...)
 	prompter.autoSource = false
 	downloader := newFakeDownloader(doneEvent(errors.New("fixture download failure")))
