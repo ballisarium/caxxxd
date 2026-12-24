@@ -38,6 +38,11 @@ type Format struct {
 	ApproxFileSize int64
 	// Preview is a short excerpt the site gives instead of the whole item.
 	Preview bool
+	// WholeOnly means that no part of it can be asked for. Its pieces are listed in
+	// a DASH manifest, and Homebrew's ffmpeg cannot read one.
+	WholeOnly bool
+	// Note is what a site says about the stream, such as "English original".
+	Note string
 }
 
 // previewID matches how yt-dlp names the formats of a SoundCloud preview. It
@@ -130,6 +135,8 @@ func NormalizeFormats(raw []RawFormat) []Format {
 			FileSize:        int64(max(0, item.FileSize)),
 			ApproxFileSize:  int64(max(0, item.ApproxFileSize)),
 			Preview:         previewID.MatchString(item.ID),
+			WholeOnly:       strings.HasPrefix(item.Protocol, "http_dash_segments"),
+			Note:            sanitize(item.Note),
 		})
 	}
 

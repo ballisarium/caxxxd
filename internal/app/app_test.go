@@ -300,7 +300,7 @@ func TestAMistakenTimeIsExplained(t *testing.T) {
 
 	session.requireScripted()
 	session.requireDrawn("Check the time", "has to start before 2:05",
-		"section start must be before section end", "section end 3:00 exceeds video duration")
+		"the end has to come after the start", "3:00 is past the end of the item, which is at 2:05")
 }
 
 func TestTheWholeItemIsSavedUnlessAPartIsAskedFor(t *testing.T) {
@@ -329,10 +329,10 @@ func TestALinkToAMomentStartsThePartThere(t *testing.T) {
 
 func TestSectionBeyondVideoDurationStopsBeforeDownload(t *testing.T) {
 	session := newSession(t, script(text("https://www.youtube.com/watch?v=abc123")), func(options *app.Options) {
-		options.Section = &domain.TimeRange{Start: 120, End: 126}
+		options.Section = &domain.TimeRange{Start: 120, End: 127}
 	}).run()
 
-	if session.err == nil || !strings.Contains(session.err.Error(), "exceeds video duration") {
+	if session.err == nil || !strings.Contains(session.err.Error(), "past the end of the item") {
 		t.Fatalf("Run() = %v, want a duration validation error", session.err)
 	}
 	if session.downloader.runs != 0 {

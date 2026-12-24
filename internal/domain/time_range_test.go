@@ -58,13 +58,18 @@ func TestTimeRangeValidatesVideoDuration(t *testing.T) {
 		t.Fatalf("range ending at 125s rejected for a 125.4s video: %v", err)
 	}
 
-	rangePastVideo := domain.TimeRange{Start: 30, End: 126}
+	// The last second is not a whole one, and it can be asked for all the same.
+	if err := (domain.TimeRange{Start: 30, End: 126}).ValidateDuration(125.4); err != nil {
+		t.Fatalf("the last part of a second cannot be had: %v", err)
+	}
+
+	rangePastVideo := domain.TimeRange{Start: 30, End: 127}
 	err := rangePastVideo.ValidateDuration(125.4)
-	if err == nil || !strings.Contains(err.Error(), "exceeds video duration") {
+	if err == nil || !strings.Contains(err.Error(), "2:07 is past the end of the item, which is at 2:05") {
 		t.Fatalf("range past the video returned %v, want an explanatory error", err)
 	}
 
-	if err := rangeWithinVideo.ValidateDuration(0); err == nil || !strings.Contains(err.Error(), "duration is unavailable") {
+	if err := rangeWithinVideo.ValidateDuration(0); err == nil || !strings.Contains(err.Error(), "does not say how long") {
 		t.Fatalf("unknown duration returned %v, want an explanatory error", err)
 	}
 }

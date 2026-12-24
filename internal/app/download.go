@@ -61,6 +61,12 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 		}
 		return a.endDone(ctx)
 	}
+	if request.Section != nil && slices.ContainsFunc(request.Streams, func(stream ytdlp.Format) bool { return stream.WholeOnly }) {
+		return a.endFailed(ctx, errors.Join(explain(Failure{
+			Category: FailureChoice,
+			NextStep: "The site gives this one in pieces that cannot be cut. Save all of it, or choose another format.",
+		}), space.close(false)))
+	}
 	args, err := ytdlp.BuildCommand(request)
 	if err != nil {
 		return a.endFailed(ctx, errors.Join(explain(Failure{

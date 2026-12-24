@@ -341,7 +341,11 @@ func (a *App) showMedia() {
 	}
 
 	facts := []string{}
-	for _, fact := range []string{a.info.Uploader, platform, duration, extent} {
+	author := a.info.Artist
+	if author == "" {
+		author = a.info.Uploader
+	}
+	for _, fact := range []string{author, platform, duration, extent} {
 		if fact != "" {
 			facts = append(facts, fact)
 		}
@@ -510,7 +514,13 @@ func coverSize(cover ytdlp.Cover) string {
 // one that is not known has nothing to check a time against.
 func (a *App) rangeOffered() bool {
 	return !a.sectionFixed && !a.info.Playlist && !a.info.Live &&
-		a.mode != domain.MediaModeCover && knownDuration(a.info.Duration)
+		a.mode != domain.MediaModeCover && knownDuration(a.info.Duration) &&
+		(a.options.Section != nil || !a.wholeOnly())
+}
+
+// wholeOnly reports whether what is chosen can only be saved from start to end.
+func (a *App) wholeOnly() bool {
+	return slices.ContainsFunc(a.request().Streams, func(stream ytdlp.Format) bool { return stream.WholeOnly })
 }
 
 func knownDuration(seconds float64) bool {
@@ -767,13 +777,25 @@ func (a *App) containerDetail(choice containerChoice) string {
 		return choice.detail
 	}
 
-	if choice.container == domain.VideoContainerMKV {
+	switch {
+	case a.options.Section != nil:
+		summary += " · " + clipNote(choice.container)
+	case choice.container == domain.VideoContainerMKV:
 		summary += " · recommended"
 	}
 	if note := quickTimeNote(choice.container, streams); note != "" {
 		summary += " · " + note
 	}
 	return summary
+}
+
+// clipNote says how exact the start of a clip is. A picture can only be cut where a
+// whole one is stored, and only an MP4 can hide what comes before the start.
+func clipNote(container domain.VideoContainer) string {
+	if container == domain.VideoContainerMP4 || container == domain.VideoContainerMP4H264 {
+		return "starts on time"
+	}
+	return "may start a few seconds early"
 }
 
 // quickTimeNote says whether an MP4 made of streams opens in QuickTime, or
@@ -999,6 +1021,11 @@ func (a *App) askManualVideo() (stage, error) {
 	// A video-only stream is only half a download; it needs sound next. When
 	// there is no sound to be had, saying so beats sending someone into an
 	// empty table whose only row is the way back out of it.
+	if len(a.audioStreams()) == 0 && len(a.videoStreams()) == len(ytdlp.FormatsByKind(a.info.Formats, ytdlp.FormatKindVideo)) {
+		// The item has no sound at all, so there is nothing missing.
+		a.manual = manualSelection{muxedID: selected.ID}
+		return stageReview, nil
+	}
 	if len(a.audioStreams()) == 0 {
 		a.carry("Nothing to pair "+selected.ID+" with",
 			"This item offers no separate audio stream, so a video-only one cannot be completed.",
@@ -1213,8 +1240,12 @@ func (a *App) reviewFields() []ui.Field {
 	}
 
 	if a.options.Section != nil {
-		add("Part", partLabel(*a.options.Section)+" · "+
-			ui.FormatDuration(float64(a.options.Section.End-a.options.Section.Start))+" long")
+		part := partLabel(*a.options.Section) + " · " +
+			ui.FormatDuration(float64(a.options.Section.End-a.options.Section.Start)) + " long"
+		if a.mode == domain.MediaModeVideo && !a.manual.chosen() {
+			part += " · " + clipNote(a.container)
+		}
+		add("Part", part)
 	}
 	add("Destination", collapseHome(a.outputDir, a.options.Home))
 	return fields

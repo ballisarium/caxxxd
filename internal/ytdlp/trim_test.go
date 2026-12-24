@@ -392,7 +392,7 @@ func TestTrimmerRejectsAnInvalidSectionBeforeStartingFfmpeg(t *testing.T) {
 	if err == nil {
 		t.Fatal("Trim succeeded for an invalid section")
 	}
-	if !strings.Contains(err.Error(), "section start must be before section end") {
+	if !strings.Contains(err.Error(), "the end has to come after the start") {
 		t.Fatalf("Trim error = %v, want invalid time range", err)
 	}
 }

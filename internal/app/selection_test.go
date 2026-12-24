@@ -481,16 +481,16 @@ func TestASongIsNotTakenForAVideo(t *testing.T) {
 
 func TestAVideoOnlyStreamIsRefusedWhenThereIsNoSoundToPairIt(t *testing.T) {
 	session := newSession(t, script(
-		text("https://example.test/silent"),
+		text("https://example.test/video"),
 		pick("Video"),
 		pick("Exact streams"),
 		pick("v1"),
 		pick("‹ Back"),
 	), func(options *app.Options) {
-		options.Client = ytdlp.Client{
-			Binary: "yt-dlp",
-			Runner: stubRunner{payload: fixture(t, "video-only.json")},
-		}
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: []byte(`{
+			"id":"abc","title":"Example","duration":42,"formats":[
+			{"format_id":"v1","height":720,"vcodec":"avc1","acodec":"none"},
+			{"format_id":"b1","height":360,"vcodec":"avc1","acodec":"mp4a.40.2"}]}`)}}
 	}).run()
 
 	session.requireScripted()
@@ -501,6 +501,72 @@ func TestAVideoOnlyStreamIsRefusedWhenThereIsNoSoundToPairIt(t *testing.T) {
 		if strings.HasPrefix(question, "Choose an audio stream") {
 			t.Fatal("an audio table was opened with no audio streams in it")
 		}
+	}
+}
+
+func TestAnItemWithoutSoundSaysSoAndIsSavedAsItIs(t *testing.T) {
+	session := newSession(t, script(
+		text("https://example.test/silent"),
+		pick("Video"),
+		pick("Exact streams"),
+		pick("v1"),
+		pick("Download"),
+		pick("Quit"),
+	), func(options *app.Options) {
+		options.Client = ytdlp.Client{
+			Binary: "yt-dlp",
+			Runner: stubRunner{payload: fixture(t, "video-only.json")},
+		}
+	}).run()
+
+	session.requireScripted()
+	session.requireDrawn("720p · H.264 · no sound")
+	session.requireArgs("-f", "v1")
+}
+
+func TestTheStreamTableNamesLanguagesAndHDR(t *testing.T) {
+	session := newSession(t, script(
+		text("https://example.test/dubbed"),
+		pick("Video"),
+		pick("Exact streams"),
+		pick("v2"),
+		pick("a2"),
+	), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: []byte(`{
+			"id":"abc","title":"Example","duration":42,"uploader":"someone@example.test","formats":[
+			{"format_id":"a1","vcodec":"none","acodec":"opus","language":"en"},
+			{"format_id":"a2","vcodec":"none","acodec":"opus","language":"de","format_note":"German dubbed"},
+			{"format_id":"v1","height":1080,"vcodec":"av01","acodec":"none","dynamic_range":"SDR"},
+			{"format_id":"v2","height":1080,"vcodec":"av01","acodec":"none","dynamic_range":"HDR10"}]}`)}}
+	}).run()
+
+	session.requireScripted()
+	for question, want := range map[string]string{"Choose a video stream": "av01 HDR", "Choose an audio stream": "audio de"} {
+		if rows := strings.Join(session.prompter.menuFor(question), "\n"); !strings.Contains(rows, want) {
+			t.Fatalf("%q is not in the table:\n%s", want, rows)
+		}
+	}
+	session.requireNotDrawn("someone@")
+}
+
+func TestAStreamInPiecesIsOnlySavedWhole(t *testing.T) {
+	payload := []byte(`{"id":"abc","title":"Example","duration":42,"formats":[
+		{"format_id":"1","height":720,"vcodec":"avc1","acodec":"none","protocol":"http_dash_segments"},
+		{"format_id":"2","vcodec":"none","acodec":"opus","protocol":"http_dash_segments"}]}`)
+	whole := newSession(t, script(text("https://example.test/dash"), pick("Audio"), pick("Original audio")), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+	}).run()
+	if rows := strings.Join(whole.prompter.menuFor("Start?"), "\n"); rows == "" || strings.Contains(rows, "Save only a part") {
+		t.Fatalf("a part is offered of what can only be saved whole:\n%s", rows)
+	}
+
+	clip := newSession(t, script(text("https://example.test/dash"), pick("Audio"), pick("Original audio"), pick("Download")), func(options *app.Options) {
+		options.Client = ytdlp.Client{Binary: "yt-dlp", Runner: stubRunner{payload: payload}}
+		options.Section = &domain.TimeRange{Start: 1, End: 5}
+	}).run()
+	clip.requireDrawn("in pieces that cannot be cut")
+	if clip.downloader.runs != 0 {
+		t.Fatal("a clip that cannot work was asked for")
 	}
 }
 

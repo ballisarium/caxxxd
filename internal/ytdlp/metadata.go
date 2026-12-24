@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 )
 
@@ -142,11 +143,15 @@ func (r RawInfo) site() string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
+// author is who the item is from. An archive names its uploaders by their e-mail
+// address, which is nobody's business.
 func (r RawInfo) author() string {
-	if r.Uploader != "" {
-		return r.Uploader
+	for _, name := range []string{r.Uploader, r.Channel} {
+		if _, err := mail.ParseAddress(name); name != "" && err != nil {
+			return name
+		}
 	}
-	return r.Channel
+	return ""
 }
 
 // RawThumbnail is an image a site gives with an item, without its address.
@@ -175,6 +180,8 @@ type RawFormat struct {
 	VideoCodec      string  `json:"vcodec"`
 	AudioCodec      string  `json:"acodec"`
 	Language        string  `json:"language"`
+	Protocol        string  `json:"protocol"`
+	Note            string  `json:"format_note"`
 	TotalBitrate    float64 `json:"tbr"`
 	VideoBitrate    float64 `json:"vbr"`
 	AudioBitrate    float64 `json:"abr"`

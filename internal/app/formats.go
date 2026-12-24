@@ -87,7 +87,11 @@ func (t streamTable) row(format ytdlp.Format) string {
 	if !t.hideKind {
 		cells = append(cells, string(format.Kind))
 	}
-	cells = append(cells, resolutionLabel(format))
+	picture := 0
+	if !t.hideKind {
+		picture = 1
+	}
+	cells = append(cells, ui.Truncate(resolutionLabel(format), t.widths[picture+1]))
 	if !t.compact {
 		cells = append(cells,
 			fpsLabel(format),
@@ -106,7 +110,7 @@ func (t streamTable) row(format ytdlp.Format) string {
 func streamChoices(formats []ytdlp.Format, table streamTable) []Choice {
 	choices := make([]Choice, 0, len(formats)+1)
 	for _, format := range formats {
-		choices = append(choices, Choice{Label: table.row(format), Search: fullTable.row(format)})
+		choices = append(choices, Choice{Label: table.row(format), Search: fullTable.row(format) + " " + format.Note})
 	}
 	return choices
 }
@@ -114,10 +118,14 @@ func streamChoices(formats []ytdlp.Format, table streamTable) []Choice {
 func resolutionLabel(format ytdlp.Format) string {
 	if format.Height <= 0 {
 		// A row has no room for the end of the ID, which is what tells them apart.
-		if format.Preview {
+		switch {
+		case format.Preview:
 			return "preview"
+		case format.Language != "":
+			return "audio " + format.Language
+		default:
+			return "audio only"
 		}
-		return "audio only"
 	}
 	if format.Width <= 0 {
 		return strconv.Itoa(format.Height) + "p"
@@ -137,10 +145,17 @@ func codecLabel(format ytdlp.Format) string {
 	case ytdlp.FormatKindAudio:
 		return shortCodec(format.AudioCodec)
 	case ytdlp.FormatKindVideo:
+		if isHDR(format) {
+			return shortCodec(format.VideoCodec) + " HDR"
+		}
 		return shortCodec(format.VideoCodec)
 	default:
 		return shortCodec(format.VideoCodec) + "+" + shortCodec(format.AudioCodec)
 	}
+}
+
+func isHDR(format ytdlp.Format) bool {
+	return format.DynamicRange != "" && format.DynamicRange != "SDR"
 }
 
 // shortCodec keeps codec names readable: avc1.640028 is just avc1 to a human.
@@ -164,7 +179,9 @@ func streamSummary(streams []ytdlp.Format, whole bool) string {
 		total       int64
 		approximate bool
 	)
+	silent := true
 	for _, stream := range streams {
+		silent = silent && stream.AudioCodec == "none"
 		if stream.Lines() > picture.Lines() {
 			picture = stream
 		}
@@ -187,11 +204,14 @@ func streamSummary(streams []ytdlp.Format, whole bool) string {
 		resolution += fpsLabel(picture)
 	}
 	parts := []string{resolution}
-	if picture.DynamicRange != "" && picture.DynamicRange != "SDR" {
+	if isHDR(picture) {
 		parts = append(parts, "HDR")
 	}
 	if len(codecs) > 0 {
 		parts = append(parts, strings.Join(codecs, " + "))
+	}
+	if silent {
+		parts = append(parts, "no sound")
 	}
 	if whole {
 		parts = append(parts, ui.FormatSize(total, approximate))
