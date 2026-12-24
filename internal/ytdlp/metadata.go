@@ -157,8 +157,25 @@ func (r RawInfo) author() string {
 
 // RawThumbnail is an image a site gives with an item, without its address.
 type RawThumbnail struct {
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
+	Width  float64
+	Height float64
+	// Original is the picture as it was uploaded, and Known one that has its original
+	// on the same server.
+	Original, Known bool
+}
+
+// UnmarshalJSON looks at the address and does not keep it.
+func (t *RawThumbnail) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID            string `json:"id"`
+		URL           string `json:"url"`
+		Width, Height float64
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = RawThumbnail{Width: raw.Width, Height: raw.Height, Original: raw.ID == "original", Known: hasOriginal(raw.URL)}
+	return nil
 }
 
 // RawSubtitle is deliberately limited to public display metadata. Subtitle
@@ -244,11 +261,11 @@ type Entry struct {
 }
 
 // Cover is an image that comes with an item. The size is zero when the site does
-// not say.
+// not say, as it does not of an original.
 type Cover struct {
-	Found  bool
-	Width  int
-	Height int
+	Found, Original bool
+	Width           int
+	Height          int
 }
 
 // ListItem picks one item out of the list a link stands for. The list can grow

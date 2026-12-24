@@ -72,13 +72,13 @@ func (d Downloader) Start(ctx context.Context, args []string) (<-chan RunEvent, 
 	}
 	cmd.WaitDelay = waitGrace
 
-	removeTool, err := lendKey(cmd)
+	takeBack, err := lend(cmd)
 	if err != nil {
 		close(events)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		removeTool()
+		takeBack()
 		close(events)
 		return nil, fmt.Errorf("start %s: %w", binary, err)
 	}
@@ -90,7 +90,7 @@ func (d Downloader) Start(ctx context.Context, args []string) (<-chan RunEvent, 
 		// writes can happen once it returns.
 		err := cmd.Wait()
 		close(finished)
-		removeTool()
+		takeBack()
 		stdout.flush()
 		stderr.flush()
 

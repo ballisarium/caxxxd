@@ -54,7 +54,9 @@ type DownloadRequest struct {
 	Subtitles      []SubtitleTrack
 	SubtitleFormat domain.SubtitleFormat
 	Cover          domain.CoverUse
-	Section        *domain.TimeRange
+	// ListedCover takes the best cover yt-dlp lists and does not ask for its original.
+	ListedCover bool
+	Section     *domain.TimeRange
 	// Playlist downloads every item the link stands for. What is chosen for them
 	// has to make sense for any item, which leaves out a time range, a stream
 	// picked by hand, and a subtitle track.
@@ -202,6 +204,7 @@ func BuildCommand(request DownloadRequest) ([]string, error) {
 		// ffmpeg cannot open an AVIF the way yt-dlp asks it to. Finder can.
 		args = append(args, "--skip-download", "--ignore-no-formats-error", "--write-thumbnail",
 			"--print", "after_video:"+coverMarker+coverPath)
+		args = append(args, originalArgs(request, 0)...)
 		args = append(args, imageArgs("png>png/webp>jpg/gif>jpg")...)
 	default:
 		return nil, fmt.Errorf("unsupported media mode %q", request.Mode)
@@ -520,7 +523,7 @@ func buildAudioArgs(request DownloadRequest) ([]string, error) {
 	}
 	args = append(args, conversion...)
 	args = append(args, tagArgs(tagContainer(format))...)
-	return append(args, coverArgs(request.Cover, format)...), nil
+	return append(args, coverArgs(request, format)...), nil
 }
 
 // conversionArgs makes a sound file out of what was downloaded. codec is what the
@@ -565,8 +568,9 @@ const coverPath = "%(thumbnails.-1.filepath)j"
 
 // coverArgs puts the picture into the sound file, next to it, or both. One that
 // does not load costs a warning and never the sound.
-func coverArgs(use domain.CoverUse, format domain.AudioFormat) []string {
+func coverArgs(request DownloadRequest, format domain.AudioFormat) []string {
 	var args []string
+	use := request.Cover
 	if use != domain.CoverNone && format != domain.AudioFormatWAV {
 		// WAV has no place for a picture.
 		args = append(args, "--embed-thumbnail")
@@ -577,6 +581,7 @@ func coverArgs(use domain.CoverUse, format domain.AudioFormat) []string {
 	if len(args) == 0 {
 		return nil
 	}
+	args = append(args, originalArgs(request, largestInside)...)
 	args = append(args, "--print", "after_move:"+coverMarker+coverPath)
 	// A PNG can be too large for a FLAC file, and players differ in what they show.
 	return append(args, imageArgs("jpg")...)

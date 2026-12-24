@@ -1,0 +1,88 @@
+package ytdlp
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestACoverWithAnOriginalIsKnownByItsAddress(t *testing.T) {
+	const music = "https://yt3.googleusercontent.com/abc_DEF-1"
+	for _, test := range []struct {
+		name, thumbnails string
+		original         bool
+	}{
+		{"Bandcamp", `[{"url":"https://f4.bcbits.com/img/a12_5.jpg"}]`, true},
+		{"a song on YouTube Music, whose cover is listed before the still", `[{"url":"` + music + `=w544-h544-l90-rj","width":544,"height":544},{"url":"https://i.ytimg.com/vi/x/maxresdefault.jpg","width":1280,"height":720}]`, true},
+		{"SoundCloud, where yt-dlp finds it", `[{"id":"t500x500","width":500,"height":500},{"id":"original","url":"https://i1.sndcdn.com/artworks-x-original.jpg"}]`, true},
+		{"a still of a video", `[{"url":"https://i.ytimg.com/vi/x/maxresdefault.jpg","width":1280,"height":720}]`, false},
+		{"the picture of a channel", `[{"url":"` + music + `=s900-c-k-c0x00ffffff-no-rj","width":900,"height":900}]`, false},
+	} {
+		var raw RawInfo
+		if err := json.Unmarshal([]byte(`{"thumbnails":`+test.thumbnails+`}`), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if cover := raw.cover(); !cover.Found || cover.Original != test.original || cover.Original == (cover.Width > 0) {
+			t.Errorf("%s: %+v, want an original: %v", test.name, cover, test.original)
+		}
+	}
+}
+
+// The helper runs inside yt-dlp, so it is tried with the real one.
+func TestYtdlpTakesTheOriginalOfACover(t *testing.T) {
+	if _, err := exec.LookPath("yt-dlp"); err != nil {
+		t.Skip("yt-dlp is not installed")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/there_0.jpg":
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", "3000")
+		case "/page_0.jpg":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Length", "3000")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer site.Close()
+	known := originals
+	defer func() { originals = known }()
+	originals = []original{{`^(http://127\.0\.0\.1:\d+/\w+)_5\.jpg$`, `\1_0.jpg`}}
+
+	order := func(cover string, limit string) string {
+		t.Helper()
+		item := filepath.Join(t.TempDir(), "item.json")
+		err := os.WriteFile(item, []byte(`{"id":"1","title":"Song","extractor":"x","extractor_key":"X","url":"`+site.URL+`/x.mp3","ext":"mp3","thumbnails":[
+			{"id":"cover","url":"`+site.URL+cover+`"},{"id":"still","url":"`+site.URL+`/still.jpg","width":1280,"height":720}]}`), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, err := ExecOutputRunner{}.Output(t.Context(), "yt-dlp", "--ignore-config", "--simulate", "--load-info-json", item,
+			"--use-postprocessor", originalHelper+":when=pre_process;limit="+limit, "--print", "%(thumbnails.:.id)j %(thumbnails.-1.ext)s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(said)), "")
+	}
+	for _, test := range []struct{ name, cover, limit, wanted string }{
+		{"an original", "/there_5.jpg", "0", `["still","cover","original"]png`},
+		{"one too large for a song", "/there_5.jpg", "2000", `["still","cover"]NA`},
+		{"none", "/missing_5.jpg", "0", `["still","cover"]NA`},
+		{"a page in its place", "/page_5.jpg", "0", `["still","cover"]NA`},
+		{"a cover of a server it does not know", "/other.jpg", "0", `["cover","still"]NA`},
+	} {
+		if got := order(test.cover, test.limit); got != test.wanted {
+			t.Errorf("%s: %s, want %s", test.name, got, test.wanted)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "caxxxd-cover-*")); len(left) != 0 {
+		t.Errorf("the helper stays behind: %q", left)
+	}
+}

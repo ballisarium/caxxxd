@@ -510,7 +510,10 @@ func (a *App) askMode() (stage, error) {
 	if len(a.info.Subtitles) > 0 {
 		add(domain.MediaModeSubtitles, "Subtitles", "the words, plain or with times · "+counted(countLanguages(a.info.Subtitles), "language"))
 	}
-	if a.info.Cover.Found {
+	switch {
+	case a.info.Playlist:
+		add(domain.MediaModeCover, "Cover", "the picture of every item, once if they share it")
+	case a.info.Cover.Found:
 		add(domain.MediaModeCover, "Cover", "the picture that comes with it · "+coverSize(a.info.Cover))
 	}
 
@@ -620,6 +623,9 @@ func (a *App) videoStart() stage {
 }
 
 func coverSize(cover ytdlp.Cover) string {
+	if cover.Original {
+		return "original size"
+	}
 	if cover.Width <= 0 || cover.Height <= 0 {
 		return "an image file"
 	}
@@ -1367,7 +1373,7 @@ func (a *App) reviewFields() []ui.Field {
 		}
 		if a.info.Playlist || a.info.Cover.Found {
 			cover := coverLabel(a.cover, a.audioFormat)
-			if a.info.Cover.Width > 0 && cover != "none" {
+			if (a.info.Cover.Original || a.info.Cover.Width > 0) && cover != "none" {
 				cover += " · " + coverSize(a.info.Cover)
 			}
 			add("Cover", cover)
@@ -1380,7 +1386,11 @@ func (a *App) reviewFields() []ui.Field {
 		}
 		add("Language", language)
 	case domain.MediaModeCover:
-		add("Save", "Cover · "+coverSize(a.info.Cover))
+		if a.info.Playlist {
+			add("Save", "Cover of every item")
+		} else {
+			add("Save", "Cover · "+coverSize(a.info.Cover))
+		}
 	}
 
 	if a.options.Section != nil && a.mode != domain.MediaModeCover {

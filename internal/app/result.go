@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ballisarium/caxxxd/internal/domain"
 	"github.com/ballisarium/caxxxd/internal/ui"
 	"github.com/ballisarium/caxxxd/internal/ytdlp"
 )
@@ -155,10 +156,17 @@ func (a *App) endFailed(ctx context.Context, err error) (stage, error) {
 // fileFields say where the file is. The card shortens a folder from its front. A
 // name is shown in full, because it ends in what was chosen.
 func (a *App) fileFields() []ui.Field {
-	return []ui.Field{
+	fields := []ui.Field{
 		{Label: "File", Value: shown(filepath.Base(a.completedPath)), Whole: true},
 		{Label: "Folder", Value: shown(collapseHome(filepath.Dir(a.completedPath), a.options.Home))},
 	}
+	if a.mode == domain.MediaModeCover {
+		// The site seldom says beforehand how large its picture is.
+		if size := pictureSize(a.completedPath); size != "" {
+			fields = append(fields, ui.Field{Label: "Picture", Value: size})
+		}
+	}
+	return fields
 }
 
 // noteFields are the things worth knowing about a download that went well.

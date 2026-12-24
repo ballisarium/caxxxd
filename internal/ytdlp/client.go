@@ -31,11 +31,11 @@ type ExecOutputRunner struct{}
 // Output implements OutputRunner.
 func (ExecOutputRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	removeTool, err := lendKey(cmd)
+	takeBack, err := lend(cmd)
 	if err != nil {
 		return nil, err
 	}
-	defer removeTool()
+	defer takeBack()
 	process.ConfigureGroup(cmd)
 	finished := make(chan struct{})
 	cmd.Cancel = func() error {
@@ -248,5 +248,8 @@ func (r RawInfo) cover() Cover {
 		return Cover{Found: r.Thumbnail != ""}
 	}
 	best := r.Thumbnails[len(r.Thumbnails)-1]
+	if best.Original || slices.ContainsFunc(r.Thumbnails, func(image RawThumbnail) bool { return image.Known }) {
+		return Cover{Found: true, Original: true}
+	}
 	return Cover{Found: true, Width: whole(best.Width), Height: whole(best.Height)}
 }

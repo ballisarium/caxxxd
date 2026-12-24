@@ -101,6 +101,12 @@ func (a *App) runDownload(ctx context.Context) (stage, error) {
 	a.console.Heading(a.info.Title, note)
 	began := time.Now()
 	result, err := a.stream(ctx, args, began)
+	if result == outcomeFailed && !request.ListedCover && ytdlp.WithoutOriginals(a.logs) {
+		a.logs, request.ListedCover = nil, true
+		if args, err = ytdlp.BuildCommand(request); err == nil {
+			result, err = a.stream(ctx, args, began)
+		}
+	}
 	a.removeLeftovers(began)
 	switch {
 	case a.recording() && (result == outcomeCancelled || ctx.Err() != nil):

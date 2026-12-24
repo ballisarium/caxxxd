@@ -1,9 +1,13 @@
 package app
 
 import (
+	"errors"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ballisarium/caxxxd/internal/domain"
@@ -81,6 +85,26 @@ func TestACoverNeverReplacesAnotherFile(t *testing.T) {
 	}
 	if kept, _ := os.ReadFile(filepath.Join(folder, "Song [1] [cover].jpg")); string(kept) != "edited by hand" {
 		t.Fatalf("the file that was there now says %q", kept)
+	}
+}
+
+func TestASavedCoverSaysHowLargeItIs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cover.png")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(png.Encode(file, image.NewGray(image.Rect(0, 0, 1600, 1500))), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mode: domain.MediaModeCover, completedPath: path}
+	fields := a.fileFields()
+	if last := fields[len(fields)-1]; last.Label != "Picture" || !strings.HasPrefix(last.Value, "1600×1500 · ") {
+		t.Fatalf("the result says %+v", last)
+	}
+	a.mode = domain.MediaModeAudio
+	if len(a.fileFields()) != 2 {
+		t.Fatal("a song was measured like a picture")
 	}
 }
 

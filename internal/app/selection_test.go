@@ -279,6 +279,9 @@ func TestWhatAnItemDoesNotHaveIsNotOffered(t *testing.T) {
 			"subtitles":{"en":[{"ext":"vtt","name":"English"}]},"formats":[]}`), []string{"Subtitles", "‹ Back"}},
 		{"a recording with no codec named", []byte(`{"id":"talk","title":"Talk","duration":10,
 			"thumbnails":[{"width":600,"height":600}],"formats":[{"format_id":"0","ext":"mp3"}]}`), []string{"Audio", "Cover", "‹ Back"}},
+		{"an album", []byte(`{"_type":"playlist","id":"a","title":"Album","extractor_key":"BandcampAlbum","entries":[
+			{"_type":"url","id":"1","title":"One","url":"https://example.test/1","ie_key":"Bandcamp"},
+			{"_type":"url","id":"2","title":"Two","url":"https://example.test/2","ie_key":"Bandcamp"}]}`), []string{"Video", "Audio", "Cover", "‹ Back"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -638,6 +638,39 @@ func TestACoverGoesWhereItWasAskedFor(t *testing.T) {
 	}
 }
 
+func TestTheOriginalOfACoverIsAskedForWhereASiteKeepsIt(t *testing.T) {
+	helper := func(site string, mode domain.MediaMode, use domain.CoverUse, listed bool) string {
+		t.Helper()
+		args, err := ytdlp.BuildCommand(ytdlp.DownloadRequest{
+			URL: "https://example.test/track", Site: site, Mode: mode, OutputDir: "/tmp/out",
+			AudioFormat: domain.AudioFormatMP3, Container: domain.VideoContainerMKV, Cover: use, ListedCover: listed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at := slices.Index(args, "--use-postprocessor"); at >= 0 {
+			return args[at+1]
+		}
+		return ""
+	}
+	for _, test := range []struct {
+		name   string
+		got    string
+		wanted string
+	}{
+		{"alone, of any size", helper("Bandcamp", domain.MediaModeCover, "", false), "CaxxxdCover:when=pre_process;limit=0"},
+		{"inside a song, of a size it can carry", helper("BandcampAlbum", domain.MediaModeAudio, domain.CoverInside, false), "CaxxxdCover:when=pre_process;limit=10485760"},
+		{"a song without a cover", helper("Youtube", domain.MediaModeAudio, domain.CoverNone, false), ""},
+		{"a video", helper("Youtube", domain.MediaModeVideo, "", false), ""},
+		{"another site", helper("Soundcloud", domain.MediaModeCover, "", false), ""},
+		{"a yt-dlp that cannot take the helper", helper("Youtube", domain.MediaModeCover, "", true), ""},
+	} {
+		if test.got != test.wanted {
+			t.Errorf("%s: %q, want %q", test.name, test.got, test.wanted)
+		}
+	}
+}
+
 func TestBuildRejectsInvalidRequests(t *testing.T) {
 	tests := []struct {
 		name    string

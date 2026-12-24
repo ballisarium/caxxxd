@@ -284,7 +284,12 @@ and selecting a signed-in browser. cookies cannot guarantee access to every item
   and its best cover. **Cover** on the review switches between inside the file,
   inside and next to it as an image, and none; a WAV file has no place for one. a
   cover or tag that fails is noted, and the sound is kept.
-- **Cover** as the first choice saves the picture alone, at its original size.
+- **Cover** as the first choice saves the picture alone, the way the site has it. for an
+  album or a playlist it is one file when the items share it.
+- SoundCloud, Bandcamp, and YouTube Music keep the cover the artist uploaded next to the
+  small ones they show, and that one is taken. a song gets it as a JPEG and up to 10 MB;
+  if it does not load, the best listed one takes its place. other sites give the largest
+  picture they list, since enlarging it would add nothing.
 - subtitles are uploaded or automatic tracks, in one language or several: UTF-8
   `.txt` without times, or `.srt` with them. no speech transcription is performed.
 - the review says when the disk has too little space for the download.

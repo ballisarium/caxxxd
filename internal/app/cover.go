@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ballisarium/caxxxd/internal/ui"
 )
 
 // isPicture reports whether the file can be drawn. A site can answer with a page
@@ -33,6 +35,21 @@ func isPicture(path string) bool {
 	}
 	picture, _, err := image.DecodeConfig(file)
 	return err == nil && picture.Width > 0 && picture.Height > 0
+}
+
+// pictureSize says how large a saved picture is, or nothing when it cannot be told.
+func pictureSize(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	picture, _, err := image.DecodeConfig(file)
+	stat, statErr := file.Stat()
+	if err != nil || statErr != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d×%d · %s", picture.Width, picture.Height, ui.FormatSize(stat.Size(), false))
 }
 
 // finishCovers takes the pictures out of the private folder they were loaded into.

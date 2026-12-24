@@ -662,6 +662,27 @@ func TestABrokenCoverDoesNotSpoilTheSound(t *testing.T) {
 	sound.requireNotDrawn("Download complete")
 }
 
+func TestAnOldYtdlpStillSavesTheSongWithTheListedCover(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Song [77] [MP3].mp3")
+	downloader := newFakeDownloader()
+	downloader.setScripts(
+		[]ytdlp.RunEvent{{Log: "yt-dlp: error: no such option: --plugin-dirs"}, doneEvent(errors.New("exit status 2"))},
+		[]ytdlp.RunEvent{completedEvent(path), doneEvent(nil)},
+	)
+	s := newSession(t, script(text(link), pick("Audio"), pick("MP3"), pick("Download"), pick("Quit")), func(o *app.Options) {
+		o.Client.Runner = stubRunner{payload: []byte(`{"id":"77","title":"Song","extractor_key":"Bandcamp","duration":30,
+			"thumbnails":[{"id":"0","url":"https://f4.bcbits.com/img/a1_5.jpg"}],
+			"formats":[{"format_id":"mp3","ext":"mp3","vcodec":"none","acodec":"mp3","abr":128}]}`)}
+		o.Downloader = downloader
+	}).run()
+
+	s.requireDrawn("original size", "Download complete")
+	s.requireNotDrawn("yt-dlp failed")
+	if downloader.runs != 2 || slices.Contains(downloader.args, "--use-postprocessor") || !slices.Contains(downloader.args, "--embed-thumbnail") {
+		t.Fatalf("after %d runs the last one was %q", downloader.runs, downloader.args)
+	}
+}
+
 func TestABrokenCoverLeavesNothingNextToTheSong(t *testing.T) {
 	folder := t.TempDir()
 	file := func(name, content string) string {
